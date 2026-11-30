@@ -12,6 +12,7 @@ from tqdm import tqdm
 from utils.muram_data import StokesData
 from utils.normalizer import MhdNormalizer, StokesNormalizer
 from utils.cache_manage import MuramDataCache
+from utils.muram_data import STOKES_CHANNELS
 from scripts.base_training import (TrainingConfig, _degradation_signature, build_cache_config_signature,
                                    degrade_training_stokes, load_source_arrays,
                                    VELOCITY_TARGET)
@@ -101,8 +102,7 @@ def compute_normalization_stats(
     Intermediate states are saved every ``save_interval`` steps for resuming.
 
     Note:
-        In the reframe plan the statistics are computed on the training steps only (110,
-        120, 130, 140), with 4 channels and the PSF.
+        Compute them on the training steps only, with the PSF setting of the runs.
 
     Args:
         min_step: First step when scanning a range.
@@ -322,7 +322,7 @@ def compute_normalization_stats(
         log_dir=str(output_dir / "_tmp_logs"),
     )
     # The velocity convention is stored in the JSON so training can refuse mismatched
-    # statistics (load_source_arrays refuses old-generator steps without v_los).
+    # statistics (load_source_arrays refuses steps without v_los).
     velocity_target = VELOCITY_TARGET if data_source == "nicole_tau500" else None
 
     # Initialize cache (optional)
@@ -347,7 +347,7 @@ def compute_normalization_stats(
                 config_hash = MuramDataCache.make_config_hash(build_cache_config_signature(shared_cfg, step=step))
             if cache is not None and config_hash is not None and cache.exists(step, config_hash, logtau_values=new_logtau):
                 stokes_data_cached, mhd_data_cached, _ = cache.load_raw(step=step, verbose=False)
-                stokes_data = {'I': stokes_data_cached['I'], 'V': stokes_data_cached['V']}
+                stokes_data = {k: stokes_data_cached[k] for k in STOKES_CHANNELS if k in stokes_data_cached}
                 mhd_data = {'T': mhd_data_cached['T'], 'Vz': mhd_data_cached['Vz'], 'Bz': mhd_data_cached['Bz']}
                 print(f"\n[Step {step}] Loaded raw arrays from exact cache")
             else:
@@ -359,7 +359,7 @@ def compute_normalization_stats(
                 stokes.data["mean_continuum"] = np.asarray(stokes.mean_continuum, dtype=np.float32)
                 stokes.data["circular_polarization"] = np.asarray(stokes.circular_polarization, dtype=np.float32)
 
-                stokes_data = {'I': stokes.data['I'], 'V': stokes.data['V']}
+                stokes_data = {k: stokes.data[k] for k in STOKES_CHANNELS if k in stokes.data}
                 mhd_data = {'T': mhd_od_data['T'], 'Vz': mhd_od_data['Vz'], 'Bz': mhd_od_data['Bz']}
 
                 if cache is not None and config_hash is not None:

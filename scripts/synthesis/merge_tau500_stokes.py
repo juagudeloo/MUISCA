@@ -106,8 +106,7 @@ def main():
             nz = len(logtau)
             keys = [k for k in a.files if a[k].ndim == 3 and a[k].shape[1:] == (ny, nz)]
             atmos_full = {k: np.empty((nx, ny, nz), dtype=np.float64) for k in keys}
-        # Every chunk must carry the same arrays: a chunk left over from an older generator
-        # (no v_los, Bx, By) would otherwise drop those keys silently or mix sign conventions.
+        # Every chunk must carry the same arrays; otherwise keys would be dropped silently.
         chunk_keys = {k for k in a.files if a[k].ndim == 3 and a[k].shape[1:] == (ny, nz)}
         if chunk_keys != set(atmos_full):
             sys.exit(f"Chunk {f.name} has arrays {sorted(chunk_keys)} but the first chunk has "

@@ -48,7 +48,7 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
         * The Vz denormalization adds the node mean, but the normalizer's "centered"
           transform never subtracted it, so the Vz used by the Doppler term is offset by
           +mean(tau): at most 0.03 km/s on the paper nodes (strict xfail in
-          ``tests/test_model.py``; fixed in reframe Phase 1).
+          ``tests/test_model.py``).
         * ``tau_averaged`` weights the nodes by d(tau) in linear tau, so with nodes up to
           log tau = 1.4 the average is dominated by the deepest few nodes.
         * The Bz tail parameters (``B0_weight_start``, ``B1_weight_saturation``,
@@ -239,15 +239,10 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
                 self._temp_target_logtau_idx = int(np.argmin(np.abs(logtau_values - self.temp_target_logtau)))
                 self.temp_target_logtau = logtau_values[self._temp_target_logtau_idx]
         
-        # Load tail-loss parameters from normalizer (new names + legacy fallback)
+        # Tail-loss parameters from the normalizer
         B0_weight_start = getattr(mhd_normalizer, 'B0_weight_start', None)
         B1_weight_saturation = getattr(mhd_normalizer, 'B1_weight_saturation', None)
         huber_delta = getattr(mhd_normalizer, 'huber_delta', None)
-
-        if B0_weight_start is None:
-            B0_weight_start = getattr(mhd_normalizer, 'bz_B0_w', None)
-            B1_weight_saturation = getattr(mhd_normalizer, 'bz_B1_w', None)
-            huber_delta = getattr(mhd_normalizer, 'bz_delta', None)
 
         if B0_weight_start is not None and B1_weight_saturation is not None and huber_delta is not None:
             self.B0_weight_start = float(B0_weight_start)
@@ -588,10 +583,8 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
             (['wfa'], True)
         """
         # Return zero if all physics terms are disabled
-        # The gate governs ALL physics terms, not just the WFA. It previously applied only
-        # to the WFA, which left the ablation arms incomparable: wfa_only trained on plain
-        # MSE until the gate opened around epoch 40, while doppler_only and black_body_only
-        # had their term active from epoch 1. Same treatment for every arm now.
+        # The gate governs every physics term, so all ablation arms train on plain MSE until
+        # it opens and stay comparable.
         if not enable_physics or (
             self.lambda_wfa == 0 and self.lambda_doppler == 0 and self.lambda_temp == 0
         ):

@@ -1,9 +1,8 @@
 """Tests for the training machinery (scripts/base_training.py, scripts/experiments/ablation_study.py).
 
 Synthetic, CPU-only tests of the configuration defaults, the physics gate, the training
-pass and the metric helpers, plus strict-xfail targets for the agreed changes: the fixed
-train/validation split (Phase 2), the model built from the configuration with its Stokes
-channels (Phase 1c) and the MDI flavor (Phase 1e).
+pass and the metric helpers, plus strict xfails for behaviour not implemented yet: the fixed
+train/validation split, the MURaM test metrics and the MDI flavor.
 """
 import contextlib
 import io
@@ -41,7 +40,7 @@ def _cfg(tmp_path, **kwargs) -> TrainingConfig:
 # --- Configuration -----------------------------------------------------------------------
 
 def test_nicole_source_uses_its_own_statistics_caches_and_continuum_mode(tmp_path):
-    """The nicole_tau500 source never reads or overwrites the legacy files.
+    """The nicole_tau500 source never reads or overwrites the muram_legacy files.
 
     Its normalization statistics and caches get ``nicole_tau500`` paths, and the continuum
     mode is ``per_step`` because the profiles are already normalized to the HSRA
@@ -224,10 +223,10 @@ def test_training_histograms_use_the_exact_inverse_of_the_normalization(tmp_path
         np.testing.assert_allclose(back, atm[p].reshape(-1, 3), rtol=1e-4, atol=1e-2)
 
 
-# --- Targets for the agreed changes ------------------------------------------------------
+# --- Train/validation split, model construction, MDI and test metrics -------------------
 
-@pytest.mark.xfail(strict=True, reason="Agreed in the reframe plan (Phase 2): training on steps 110-140 with step 150 "
-                   "fixed for validation. Today validation is a random 10 % of the training steps.")
+@pytest.mark.xfail(strict=True, reason="Not implemented: fixed validation steps (e.g. 150, with training on 110-140). "
+                   "Validation is a random 10 % of the training steps.")
 def test_validation_step_is_fixed_and_excluded_from_training(tmp_path):
     """``resolve_step_split`` honours explicit validation steps and keeps them out of training.
 
@@ -242,13 +241,11 @@ def test_validation_step_is_fixed_and_excluded_from_training(tmp_path):
         assert (train, val) == ([110, 120, 130, 140], [150])
 
 
-@pytest.mark.xfail(strict=True, reason="Agreed in the reframe plan (Phase 1c): the model is built from the "
-                   "configuration, with as many input channels as Stokes channels (I, Q, U, V by default).")
 def test_model_is_built_from_the_configuration(tmp_path):
     """``build_model(config)`` uses the configured architecture and one input channel per Stokes channel.
 
-    ``ablation_study.run_single_experiment`` hardcodes 2 channels today, so a 4-channel
-    configuration would silently train a 2-channel model.
+    Every entry point builds its model here, so the channels of the configuration and of the
+    model cannot disagree.
     """
     from scripts.base_training import build_model
     model = build_model(_cfg(tmp_path, c1_filters=8, lambda_wfa=10.0))
@@ -257,7 +254,7 @@ def test_model_is_built_from_the_configuration(tmp_path):
     assert model(torch.zeros(2, 4, 112)).shape == (2, 135)
 
 
-@pytest.mark.xfail(strict=True, reason="Agreed in the reframe plan (Phase 1e): an mdi_only flavor with its own "
+@pytest.mark.xfail(strict=True, reason="Not implemented: an mdi_only flavor with its own "
                    "lambda and comparison node.")
 def test_ablation_offers_the_mdi_flavor():
     """The ablation CLI accepts ``--experiments mdi_only``, ``--lambda_mdi`` and ``--mdi_target_logtau``."""
@@ -286,7 +283,7 @@ class _EchoModel(torch.nn.Module):
         """Accept and ignore the physics context."""
 
 
-@pytest.mark.xfail(strict=True, reason="Agreed with the user (2026-11-23, Phase 1): the per-epoch MURaM test metrics "
+@pytest.mark.xfail(strict=True, reason="Not implemented: the per-epoch MURaM test metrics "
                    "compare predictions with MURaM's atmosphere at the paper nodes, not with the physics approximations.")
 def test_muram_test_metrics_compare_with_the_ground_truth(tmp_path, monkeypatch):
     """``compute_muram_test_metrics`` scores predictions against MURaM's T, Vz and Bz at each requested node.
@@ -309,8 +306,6 @@ def test_muram_test_metrics_compare_with_the_ground_truth(tmp_path, monkeypatch)
             assert metrics[q][node]["rrmse"] == pytest.approx(0.0, abs=1e-6)
 
 
-@pytest.mark.xfail(strict=True, reason="Agreed in the reframe plan (Phase 2, sixth run): an I/V-only baseline "
-                   "trained next to the IQUV one, selected with a Stokes-channel option.")
 def test_ablation_can_train_with_a_chosen_set_of_stokes_channels():
     """The ablation CLI accepts ``--stokes_channels`` (e.g. ``I V``) for the I/V-only baseline.
 
@@ -322,11 +317,11 @@ def test_ablation_can_train_with_a_chosen_set_of_stokes_channels():
     assert "--stokes_channels" in out.stdout or "--stokes-channels" in out.stdout
 
 
-def test_loading_refuses_an_old_generator_step(tmp_path):
-    """A ``nicole_tau500`` step without ``v_los`` (old generator, target +Vz) is refused.
+def test_loading_refuses_a_step_without_v_los(tmp_path):
+    """A ``nicole_tau500`` step without ``v_los`` is refused.
 
-    Its profiles have redshifted granules and Q = U = 0; using its +Vz as the target next to
-    regenerated -Vz steps would flip the velocity sign in part of an experiment.
+    The target is v_LOS = -Vz, the sign the profiles were synthesized with; falling back to
+    Vz would flip the velocity sign.
     """
     from scripts.base_training import TrainingConfig, load_source_arrays
     sim = tmp_path / "muram-simulation"
@@ -335,7 +330,7 @@ def test_loading_refuses_an_old_generator_step(tmp_path):
     z = np.zeros((1, 1, 45))
     np.savez(sim / "atmos_198_tau500.npz", T=z, Vz=z, Bz=z, logtau=cfg.get_logtau_values())
     np.save(sim / "stokes_198_nicole_tau500.npy", np.zeros((1, 1, 300, 4), dtype=np.float32))
-    with pytest.raises(ValueError, match="old generator"):
+    with pytest.raises(ValueError, match="has no v_los"):
         load_source_arrays(198, cfg)
 
 
@@ -349,13 +344,14 @@ def test_training_noise_has_the_measured_sigma_in_physical_units():
     """
     import types
     from scripts.base_training import add_input_noise, input_noise_scale
-    norm = types.SimpleNamespace(final_stats={"I": {"mean": 0.95, "std": 0.12}, "V": {"mean": 0.0, "std": 4e-3}})
+    norm = types.SimpleNamespace(final_stats={"I": {"mean": 0.95, "std": 0.12}, "Q": {"mean": 0.0, "std": 1e-3},
+                                              "U": {"mean": 0.0, "std": 2e-3}, "V": {"mean": 0.0, "std": 4e-3}})
     cfg = TrainingConfig(checkpoint_dir="/tmp/_ck", log_dir="/tmp/_lg", hinode_noise=1.2e-3)
     scale = input_noise_scale(cfg, norm)
     torch.manual_seed(0)
-    x = torch.zeros(4000, 2, 100)
+    x = torch.zeros(4000, 4, 100)
     a, b = add_input_noise(x, scale), add_input_noise(x, scale)
-    for c, key in enumerate(("I", "V")):
+    for c, key in enumerate(cfg.stokes_channels):
         sigma_phys = float(a[:, c].std()) * (norm.final_stats[key]["std"] + 1e-8)
         assert sigma_phys == pytest.approx(1.2e-3, rel=0.02)
     assert not torch.equal(a, b) and bool((x == 0).all())
@@ -368,7 +364,7 @@ def test_training_refuses_statistics_of_the_other_velocity_convention():
     """MHD statistics that do not describe ``v_los``, or record nothing, cannot normalize the steps.
 
     A mismatch would shift every normalized velocity target by twice the Vz mean per node;
-    unrecorded statistics predate Phase 1b and describe +Vz. ``muram_legacy`` is not checked.
+    unrecorded statistics may describe +Vz. ``muram_legacy`` is not checked.
     """
     from scripts.base_training import check_normalizer_velocity_target
     cfg = TrainingConfig(checkpoint_dir="/tmp/_ck", log_dir="/tmp/_lg")
@@ -389,7 +385,7 @@ def test_training_refuses_stokes_statistics_of_differently_degraded_profiles(tmp
     """Statistics of differently degraded profiles, or without a record, cannot scale the inputs.
 
     The PSF lowers the spread of every Stokes parameter, so mismatched statistics would
-    mis-scale the inputs and the noise sigma. Statistics without a record predate Phase 1b.
+    mis-scale the inputs and the noise sigma. Statistics without a record are refused.
     """
     from scripts.base_training import _degradation_signature, check_stokes_normalizer_degradation
     with_psf = _cfg(tmp_path)
@@ -412,17 +408,17 @@ def test_training_refuses_stokes_statistics_of_differently_degraded_profiles(tmp
 def test_resuming_a_configuration_keeps_its_degradation_and_refuses_one_without_it(tmp_path):
     """``TrainingConfig.load`` keeps a file's PSF and noise settings and refuses a file without them.
 
-    Resuming must not switch to today's defaults halfway through; a file without the
-    settings predates Phase 1b. A NaN noise sigma is refused.
+    Resuming must not switch to the defaults halfway through. A NaN noise sigma is refused.
     """
     import json
     old = tmp_path / "old.json"
     old.write_text(json.dumps({"n_epochs": 3, "checkpoint_dir": str(tmp_path / "c"), "log_dir": str(tmp_path / "l")}))
-    with pytest.raises(ValueError, match="paper-v1-results"):
+    with pytest.raises(ValueError, match="must record"):
         TrainingConfig.load(old)
     new = tmp_path / "new.json"
-    new.write_text(json.dumps({"spatial_psf": False, "hinode_noise": 0.0,
+    new.write_text(json.dumps({"spatial_psf": False, "hinode_noise": 0.0, "stokes_channels": ["I", "V"],
                                "checkpoint_dir": str(tmp_path / "c"), "log_dir": str(tmp_path / "l")}))
-    assert (TrainingConfig.load(new).spatial_psf, TrainingConfig.load(new).hinode_noise) == (False, 0.0)
+    loaded = TrainingConfig.load(new)
+    assert (loaded.spatial_psf, loaded.hinode_noise, loaded.stokes_channels) == (False, 0.0, ("I", "V"))
     with pytest.raises(ValueError, match="hinode_noise"):
         _cfg(tmp_path, hinode_noise=float("nan"))

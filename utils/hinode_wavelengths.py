@@ -7,26 +7,14 @@ instrument grid, or synthesizing from MUISCA predictions for comparison
 against observations -- MUST get it from here, so the training and
 observation sides can never drift apart again.
 
-Why this module exists
-----------------------
-The axis used to live in two independent places: a hardcoded
-`{"CRVAL1": 6302.0, "CDELT1": 0.0215, "CRPIX1": 57}` dict on the
-training/synthesis side (yielding [6300.7960, 6303.1825] A) and the
-MODEST FITS header on the observation side (yielding
-[6300.8736, 6303.2576] A). They disagreed by +0.0776 A -- a rigid shift of
-~3.6 spectral pixels, i.e. a spurious ~3.7 km/s blueshift for a model
-trained on one grid and applied to the other. That fully accounted for the
-bulk of the observed V_LOS bias against MODEST's SPINOR-2D inversions
-(measured -3.32 km/s at log tau = -2.0).
-
 The FITS header is authoritative because it is physically anchored: WLREF
 is the Fe I 6302.4936 A laboratory rest wavelength (identical to Table 1 of
 Castellanos Duran et al. 2024, A&A 687, A218 -- the MODEST catalog paper),
-so a line at rest sits at exactly zero offset. The old hardcoded values
-were a generic guess, not tied to the line.
+so a line at rest sits at exactly zero offset.
 
-There is deliberately NO fallback. A missing header raises, because a silent
-fallback to assumed values is precisely what caused the original bug.
+There is deliberately no fallback: a missing header raises. Assumed values
+would shift the axis (0.0776 A, ~3.6 spectral pixels, is a spurious ~3.7 km/s
+velocity between a model's training grid and the observations).
 """
 
 from pathlib import Path
@@ -77,9 +65,8 @@ def read_hinode_wavelength_metadata(
         raise FileNotFoundError(
             f"Cannot derive the Hinode wavelength axis: {path} not found. "
             "The axis is read from the MODEST FITS header (WLREF/WLMIN/WLMAX) and "
-            "has no fallback by design -- a hardcoded fallback previously drifted "
-            "from the observed axis by 0.0776 A (~3.7 km/s). Point modest_dir at a "
-            "MODEST scan directory containing this file."
+            "has no fallback by design. Point modest_dir at a MODEST scan directory "
+            "containing this file."
         )
 
     with fits.open(path) as hdul:

@@ -54,6 +54,8 @@ from utils.muram_data import (
     MhdData,
     StokesData,
     MuramStepDataset,
+    STOKES_CHANNELS,
+    stack_model_input,
     build_granulation_polarization_masks,
     build_balanced_region_indices,
     build_bz_balance_bin_edges,
@@ -65,6 +67,28 @@ from utils.normalizer import MhdNormalizer, StokesNormalizer
 from utils.cache_manage import MuramDataCache, ModestDataCache, BalancedTrainDataCache
 from models.pinn_mscnn_model import PhysicsInformedMSCNN
 from utils.physics_utils import ApproxInversions, TEMP_BB_METHOD
+
+
+def validate_stokes_channels(channels) -> tuple[str, ...]:
+    """The model's Stokes channels as a tuple, refusing an empty, repeated or unknown entry.
+
+    Args:
+        channels: Sequence of channel names (e.g. a JSON list).
+
+    Returns:
+        The channels as a tuple of str, in the given order.
+
+    Raises:
+        ValueError: If the sequence is empty, repeats a channel or names one outside I, Q, U, V.
+
+    Examples:
+        >>> validate_stokes_channels(["I", "V"])
+        ('I', 'V')
+    """
+    channels = tuple(str(c) for c in channels)
+    if not channels or len(set(channels)) != len(channels) or not set(channels) <= set(STOKES_CHANNELS):
+        raise ValueError(f"stokes_channels must be distinct entries of {STOKES_CHANNELS}, got {channels}")
+    return channels
 
 
 @dataclass
@@ -122,11 +146,9 @@ class TrainingConfig:
     stokes_fixed_ic: float | None = None
     stokes_mult_factor: float = 1.0
 
-    # Observational degradation of the training profiles (reframe Phase 1b). The spatial
-    # PSF is part of the cached profiles; the noise is drawn anew for every training batch
-    # (never cached, so the model does not fit one realization). Validation and analysis
-    # inputs are noiseless. A saved run without these settings predates Phase 1b and is
-    # refused (require_degradation_settings); tag paper-v1-results still analyses those runs.
+    # Observational degradation of the training profiles. The spatial PSF is part of the
+    # cached profiles; the noise is drawn anew for every training batch (never cached, so the
+    # model does not fit one realization). Validation and analysis inputs are noiseless.
     spatial_psf: bool = True
     psf_sampling_arcsec: float = 0.16   # pixel size of psf_path
     pixel_km: float = 25.0              # MURaM horizontal cell size
@@ -138,7 +160,7 @@ class TrainingConfig:
 
     # Training data source: 'nicole_tau500' (NICOLE-synthesized on tau_500,
     # stokes_{step}_nicole_tau500.npy) or 'muram_legacy' (Rosseland-tau grid,
-    # stokes_{step}.npy -- kept for reference/old checkpoints, not the default)
+    # stokes_{step}.npy)
     data_source: str = "nicole_tau500"
 
     # Training parameters
@@ -150,7 +172,8 @@ class TrainingConfig:
     
     # Model architecture
     scales: list[int] | None = None  # [1, 2, 3]
-    in_channels: int = 2
+    # Stokes channels of the model input, in order (one input channel each; see in_channels).
+    stokes_channels: tuple[str, ...] = STOKES_CHANNELS
     c1_filters: int = 16
     c2_filters: int = 32
     kernel_size: int = 5
@@ -216,7 +239,7 @@ class TrainingConfig:
     bz_balance_bins: int = 12
     # Equalize bins upward (oversample rare strong-field bins with replacement) rather than
     # downward to the rarest bin, and cap how far into the tail the scheme tries to balance.
-    # MURaM's |Bz| is heavy-tailed enough that the old downward scheme kept ~96 of 691k
+    # MURaM's |Bz| is heavy-tailed: balancing down to the rarest bin keeps ~96 of 691k
     # pixels. Cap defaults to the p99.9 of the scores when left as None.
     bz_balance_oversample: bool = True
     bz_balance_cap: float | None = None
@@ -274,14 +297,14 @@ class TrainingConfig:
             self.stokes_cont_indices = [0, 1, 2, 3]
         if not (math.isfinite(self.hinode_noise) and self.hinode_noise >= 0):
             raise ValueError(f"hinode_noise must be a finite number >= 0, got {self.hinode_noise}")
+        self.stokes_channels = validate_stokes_channels(self.stokes_channels)
 
         valid_data_sources = {"muram_legacy", "nicole_tau500"}
         if self.data_source not in valid_data_sources:
             raise ValueError(
                 f"data_source must be one of {sorted(valid_data_sources)}, got {self.data_source!r}"
             )
-        # Non-legacy sources get isolated normalizer-stats paths by default, so a
-        # fresh compute_normalization_stats.py run never overwrites the legacy files.
+        # Each data source has its own normalization-statistics folder.
         if self.data_source != "muram_legacy":
             default_mhd_norm_path = "normalization_stats/mhd_normalization.json"
             default_stokes_norm_path = "normalization_stats/stokes_normalization.json"
@@ -463,8 +486,7 @@ class TrainingConfig:
             A validated :class:`TrainingConfig`.
 
         Raises:
-            ValueError: If the file has no ``spatial_psf`` or ``hinode_noise`` (it predates
-                Phase 1b; see :func:`require_degradation_settings`).
+            ValueError: If the file lacks a setting of :data:`REQUIRED_RUN_SETTINGS`.
 
         Examples:
             >>> cfg = TrainingConfig.load(Path("output/experiments/exp/checkpoints/config.json"))  # doctest: +SKIP
@@ -473,9 +495,14 @@ class TrainingConfig:
             config_dict = json.load(f)
         valid_keys = {field.name for field in fields(cls)}
         filtered_config = {key: value for key, value in config_dict.items() if key in valid_keys}
-        # Resuming must not pick up today's degradation defaults silently.
-        require_degradation_settings(filtered_config, str(path))
+        # A resumed run must not silently take the defaults of settings it does not record.
+        require_run_settings(filtered_config, str(path))
         return cls(**filtered_config)
+
+    @property
+    def in_channels(self) -> int:
+        """Input channels of the model: one per Stokes channel."""
+        return len(self.stokes_channels)
 
     def get_logtau_values(self) -> np.ndarray:
         """The log tau nodes, increasing, rounded to 6 decimals (float32).
@@ -654,42 +681,80 @@ def set_global_seed(seed: int) -> None:
 # NICOLE and SPINOR). The normalization statistics record it (velocity_target).
 VELOCITY_TARGET = "v_los"
 
-# Settings every saved run must carry, because the dataclass defaults changed with them.
-DEGRADATION_SETTINGS = ("spatial_psf", "hinode_noise")
+# Settings every saved run must record: they define the model input.
+REQUIRED_RUN_SETTINGS = ("spatial_psf", "hinode_noise", "stokes_channels")
 
 
-def require_degradation_settings(settings, source: str) -> None:
-    """Refuse a saved run configuration that does not say how its profiles were degraded.
+def require_run_settings(settings, source: str) -> None:
+    """Refuse a saved run configuration that lacks a setting defining the model input.
 
-    The defaults blur the profiles with the Hinode PSF and add noise, so a configuration
-    without these settings would be replayed with them even if it was trained on clean,
-    unblurred profiles. Such files predate Phase 1b; the code at git tag
-    ``paper-v1-results`` still analyses them.
+    Without them, analysis, fine-tuning or a resumed run would take the defaults instead of
+    the PSF, noise and channels the model was trained with.
 
     Args:
         settings: The saved settings (a mapping of field names).
         source: What the settings were read from, for the message.
 
     Raises:
-        ValueError: If any of :data:`DEGRADATION_SETTINGS` is missing.
+        ValueError: If any of :data:`REQUIRED_RUN_SETTINGS` is missing.
 
     Examples:
-        >>> require_degradation_settings({"spatial_psf": True, "hinode_noise": 1.2e-3}, "run.json")
-        >>> require_degradation_settings({"spatial_psf": False}, "old.json")
+        >>> require_run_settings({"spatial_psf": True, "hinode_noise": 1.2e-3,
+        ...                       "stokes_channels": ["I", "Q", "U", "V"]}, "run.json")
+        >>> require_run_settings({"spatial_psf": False, "hinode_noise": 0.0}, "old.json")
         Traceback (most recent call last):
         ...
-        ValueError: old.json has no hinode_noise. Add it (a hand-written config); a run saved before Phase 1b is analysed with the code at git tag paper-v1-results.
+        ValueError: old.json has no stokes_channels; every saved run must record spatial_psf, hinode_noise, stokes_channels.
     """
-    missing = [key for key in DEGRADATION_SETTINGS if key not in settings]
+    missing = [key for key in REQUIRED_RUN_SETTINGS if key not in settings]
     if missing:
         raise ValueError(
-            f"{source} has no {', '.join(missing)}. Add it (a hand-written config); a run saved "
-            "before Phase 1b is analysed with the code at git tag paper-v1-results."
+            f"{source} has no {', '.join(missing)}; every saved run must record "
+            f"{', '.join(REQUIRED_RUN_SETTINGS)}."
         )
 
-# Order of the Stokes channels in the model input (MuramStepDataset stacks I, then V).
-# Phase 1c replaces this with TrainingConfig.stokes_channels.
-MODEL_INPUT_CHANNELS = ("I", "V")
+
+def build_model(config: TrainingConfig) -> PhysicsInformedMSCNN:
+    """The physics-informed model of a configuration: its architecture, nodes and physics terms.
+
+    One input channel per entry of ``config.stokes_channels``; the channels are stored on
+    the model as ``model.stokes_channels`` so every caller stacks its input in the same
+    order (:func:`utils.muram_data.stack_model_input`). The model stays on the CPU.
+
+    Args:
+        config: The training configuration.
+
+    Returns:
+        The untrained model.
+
+    Examples:
+        >>> import tempfile
+        >>> tmp = tempfile.mkdtemp()
+        >>> model = build_model(TrainingConfig(checkpoint_dir=tmp, log_dir=tmp, stokes_channels=("I", "V")))
+        >>> model.stokes_channels, model(torch.zeros(1, 2, 112)).shape[1]
+        (('I', 'V'), 135)
+    """
+    model = PhysicsInformedMSCNN(
+        scales=config.scales,
+        in_channels=config.in_channels,
+        c1_filters=config.c1_filters,
+        c2_filters=config.c2_filters,
+        kernel_size=config.kernel_size,
+        pool_size=config.pool_size,
+        n_linear_layers=config.n_linear_layers,
+        output_features=3 * config.get_n_logtau(),
+        lambda_wfa=config.lambda_wfa,
+        lambda_doppler=config.lambda_doppler,
+        lambda_temp=config.lambda_temp,
+        blos_physics_mode=config.blos_physics_mode,
+        blos_target_logtau=config.blos_target_logtau,
+        vlos_physics_mode=config.vlos_physics_mode,
+        vlos_target_logtau=config.vlos_target_logtau,
+        temp_physics_mode=config.temp_physics_mode,
+        temp_target_logtau=config.temp_target_logtau,
+    )
+    model.stokes_channels = tuple(config.stokes_channels)
+    return model
 
 
 def degrade_training_stokes(stokes: StokesData, config: TrainingConfig) -> StokesData:
@@ -725,11 +790,11 @@ def degrade_training_stokes(stokes: StokesData, config: TrainingConfig) -> Stoke
 
 
 def input_noise_scale(config: TrainingConfig, stokes_normalizer: StokesNormalizer | None,
-                      channels: tuple[str, ...] = MODEL_INPUT_CHANNELS,
+                      channels: tuple[str, ...] | None = None,
                       epsilon: float = 1e-8) -> torch.Tensor | None:
     """Noise sigma of each input channel in normalized units, or ``None`` without noise.
 
-    The inputs are ``(S - mean) / (std + epsilon)`` per Stokes parameter, so a physical
+    Every input is divided by ``std + epsilon`` of its Stokes parameter, so a physical
     sigma ``config.hinode_noise`` (continuum units: HSRA for ``nicole_tau500``, the step's
     continuum for ``muram_legacy``) becomes ``hinode_noise * stokes_mult_factor /
     (std + epsilon)`` for each channel (the legacy inputs are scaled by that factor).
@@ -737,7 +802,7 @@ def input_noise_scale(config: TrainingConfig, stokes_normalizer: StokesNormalize
     Args:
         config: The training configuration.
         stokes_normalizer: The fitted Stokes normalizer (its ``std`` per parameter).
-        channels: The input channels, in model order.
+        channels: The input channels, in model order (default ``config.stokes_channels``).
         epsilon: The normalizer's epsilon.
 
     Returns:
@@ -750,7 +815,7 @@ def input_noise_scale(config: TrainingConfig, stokes_normalizer: StokesNormalize
         >>> import tempfile, types
         >>> tmp = tempfile.mkdtemp()
         >>> norm = types.SimpleNamespace(final_stats={"I": {"std": 0.1}, "V": {"std": 0.004}})
-        >>> cfg = TrainingConfig(checkpoint_dir=tmp, log_dir=tmp, hinode_noise=1.2e-3)
+        >>> cfg = TrainingConfig(checkpoint_dir=tmp, log_dir=tmp, hinode_noise=1.2e-3, stokes_channels=("I", "V"))
         >>> input_noise_scale(cfg, norm, epsilon=0.0).tolist()
         [0.012000000104308128, 0.30000001192092896]
     """
@@ -760,6 +825,7 @@ def input_noise_scale(config: TrainingConfig, stokes_normalizer: StokesNormalize
         raise ValueError("hinode_noise > 0 needs the Stokes normalizer to scale the noise")
     stats = stokes_normalizer.final_stats
     sigma = config.hinode_noise * float(config.stokes_mult_factor)
+    channels = config.stokes_channels if channels is None else channels
     return torch.tensor([sigma / (float(stats[c]["std"]) + epsilon) for c in channels], dtype=torch.float32)
 
 
@@ -816,9 +882,8 @@ def check_normalizer_velocity_target(mhd_normalizer: MhdNormalizer, config: Trai
     """Refuse MHD statistics that do not describe the ``v_los`` velocity target.
 
     The ``nicole_tau500`` steps carry ``v_los`` = -Vz (positive = redshift). Statistics of
-    the old generator's +Vz, or that record no convention (older than Phase 1b), would
-    shift every normalized velocity by twice the mean. The ``muram_legacy`` source is not
-    checked.
+    +Vz, or that record no convention, would shift every normalized velocity by twice the
+    mean. The ``muram_legacy`` source is not checked.
 
     Args:
         mhd_normalizer: The loaded MHD normalizer.
@@ -837,14 +902,14 @@ def check_normalizer_velocity_target(mhd_normalizer: MhdNormalizer, config: Trai
         >>> check_normalizer_velocity_target(norm, cfg)
         Traceback (most recent call last):
         ...
-        ValueError: The MHD normalization statistics do not record their velocity convention (older than Phase 1b) but the steps carry v_los; recompute them with scripts/compute_normalization_stats.py.
+        ValueError: The MHD normalization statistics do not record their velocity convention but the steps carry v_los; recompute them with scripts/compute_normalization_stats.py.
     """
     if config.data_source != "nicole_tau500":
         return
     stored = getattr(mhd_normalizer, "velocity_target", None)
     if stored != VELOCITY_TARGET:
         label = (f"describe {stored}" if stored is not None
-                 else "do not record their velocity convention (older than Phase 1b)")
+                 else "do not record their velocity convention")
         raise ValueError(
             f"The MHD normalization statistics {label} but the steps carry {VELOCITY_TARGET}; "
             "recompute them with scripts/compute_normalization_stats.py."
@@ -856,8 +921,8 @@ def check_stokes_normalizer_degradation(stokes_normalizer: StokesNormalizer, con
 
     The PSF lowers the spatial spread of every Stokes parameter (the V std most), so
     statistics of unblurred profiles would mis-scale blurred inputs and the noise sigma
-    (:func:`input_noise_scale`), and the other way round. Statistics without a record
-    (older than Phase 1b) are refused.
+    (:func:`input_noise_scale`), and the other way round. Statistics without a record are
+    refused.
 
     Args:
         stokes_normalizer: The loaded Stokes normalizer.
@@ -881,8 +946,8 @@ def check_stokes_normalizer_degradation(stokes_normalizer: StokesNormalizer, con
     expected = _degradation_signature(config)
     if stored is None:
         raise ValueError(
-            "The Stokes normalization statistics do not record how their profiles were degraded "
-            "(older than Phase 1b); recompute them with scripts/compute_normalization_stats.py "
+            "The Stokes normalization statistics do not record how their profiles were degraded; "
+            "recompute them with scripts/compute_normalization_stats.py "
             f"(--spatial-psf {int(bool(expected.get('spatial_psf')))})."
         )
     if stored != expected:
@@ -901,7 +966,7 @@ def check_normalization_matches_run(mhd_normalizer: MhdNormalizer, stokes_normal
     """Every guard on the loaded statistics, for any entry point that trains or evaluates.
 
     The MHD statistics must describe the ``v_los`` target, and the Stokes statistics must
-    come from profiles degraded like this run's.
+    come from profiles degraded like this run's and hold every input channel.
 
     Args:
         mhd_normalizer: The loaded MHD normalizer.
@@ -910,20 +975,26 @@ def check_normalization_matches_run(mhd_normalizer: MhdNormalizer, stokes_normal
 
     Raises:
         ValueError: From :func:`check_normalizer_velocity_target` or
-            :func:`check_stokes_normalizer_degradation`.
+            :func:`check_stokes_normalizer_degradation`, or if a channel has no statistics.
 
     Examples:
         >>> check_normalization_matches_run(mn, sn, cfg)  # doctest: +SKIP
     """
     check_normalizer_velocity_target(mhd_normalizer, config)
     check_stokes_normalizer_degradation(stokes_normalizer, config)
+    missing = [c for c in config.stokes_channels if c not in (stokes_normalizer.final_stats or {})]
+    if missing:
+        raise ValueError(
+            f"The Stokes normalization statistics have no {', '.join(missing)}; recompute them with "
+            "scripts/compute_normalization_stats.py (it accumulates I, Q, U and V)."
+        )
 
 
 def source_data_fingerprint(step: int, config: TrainingConfig) -> dict:
     """Size (bytes) and modification time (ns) of the source files of one step.
 
-    A regenerated step keeps its file names, so the cache signatures include this
-    fingerprint: without it, caches built from the old files would keep being served.
+    A step regenerated in place keeps its file names, so the cache signatures include this
+    fingerprint; without it, a regenerated step would be served its stale caches.
 
     Args:
         step: Simulation step.
@@ -1022,8 +1093,8 @@ def _degradation_signature(config: TrainingConfig) -> dict:
 def _temperature_approx_signature(config: TrainingConfig) -> dict:
     """Black-body settings that change the cached ``approximations/temp``.
 
-    ``temp_bb_method`` names the current algorithm, so a change to the math invalidates
-    caches built by older code instead of silently reusing their temperatures.
+    ``temp_bb_method`` names the algorithm, so caches built with another one are not
+    reused.
     """
     return {
         'temp_bb_method': TEMP_BB_METHOD,
@@ -1085,6 +1156,8 @@ def build_balanced_cache_signature(config: TrainingConfig, train_steps: list[int
         "stokes_ic_mode": str(config.stokes_ic_mode),
         "stokes_fixed_ic": None if config.stokes_fixed_ic is None else float(config.stokes_fixed_ic),
         "stokes_mult_factor": float(config.stokes_mult_factor),
+        # The balanced cache stores the stacked model input, so its channels and their order.
+        "stokes_channels": list(config.stokes_channels),
         **{k: list(v) if isinstance(v, tuple) else v for k, v in _temperature_approx_signature(config).items()},
         # Regenerated steps keep their file names; their fingerprints invalidate the cache.
         "source_fingerprints": {str(s): source_data_fingerprint(s, config) for s in sorted(train_steps)},
@@ -1339,9 +1412,8 @@ def initialize_wfa_gate_state(config: TrainingConfig) -> dict[str, Any]:
     """Initial state of the gate that switches the physics terms on during training.
 
     The gate starts open when its mode is ``"off"`` or when no physics term is weighted at
-    all; otherwise it starts closed, whichever term is weighted. It used to open whenever
-    ``lambda_wfa`` was 0, which left doppler_only and black_body_only with their term active
-    from epoch 1 while wfa_only waited for the MSE plateau.
+    all; otherwise it starts closed, whichever term is weighted, so every flavor waits for
+    the MSE plateau before its physics term is switched on.
 
     Args:
         config: The training configuration (``wfa_gate_*`` settings and the lambdas).
@@ -1478,9 +1550,9 @@ def load_source_arrays(
     * ``nicole_tau500``: ``stokes_<step>_nicole_tau500.npy`` (already normalized to the HSRA
       continuum) and ``atmos_<step>_tau500.npz``; the file's log tau grid must equal the
       configuration's. The velocity returned under ``"Vz"`` is the file's ``v_los``
-      (positive = redshift, the sign the profiles were synthesized with) when present, and
-      its ``Vz`` for files written before that key existed.
-    * ``muram_legacy``: the raw MURaM cube remapped to Rosseland tau and the old
+      (positive = redshift, the sign the profiles were synthesized with); a file without it
+      is refused.
+    * ``muram_legacy``: the raw MURaM cube remapped to Rosseland tau and the
       ``stokes_<step>.npy`` cube with its continuum normalization.
 
     Args:
@@ -1570,8 +1642,8 @@ def load_source_arrays(
 
         if VELOCITY_TARGET not in atmos.files:
             raise ValueError(
-                f"Step {step}: {atmos_path.name} comes from the old generator (no v_los, Bx, By; "
-                "redshifted granules and Q = U = 0); regenerate it with tools/generate_tau500_stokes.sh."
+                f"Step {step}: {atmos_path.name} has no v_los, Bx or By; regenerate it with "
+                "tools/generate_tau500_stokes.sh."
             )
         mhd_data = {
             "T": np.asarray(atmos["T"], dtype=np.float64) * u.K,
@@ -1664,10 +1736,9 @@ def load_and_prepare_step(
     bz_balance_info = None
 
     # Try to load from cache (strict first, then relaxed hash fallback). The relaxed fallback
-    # only exists so legacy per-step-Ic caches survive the move to a fixed global Ic. It must
-    # not apply to nicole_tau500: TrainingConfig forces that source to per_step, so the
-    # fallback would accept any cache and serve physics approximations (e.g. `temp`) computed
-    # by older code.
+    # accepts any cache of the step, so it is limited to muram_legacy with per-step I_c; for
+    # nicole_tau500 (always per_step) it would serve physics approximations (e.g. `temp`)
+    # computed with other settings.
     allow_relaxed_cache_fallback = (
         config.data_source == "muram_legacy"
         and config.stokes_ic_mode == "per_step"
@@ -1762,6 +1833,7 @@ def load_and_prepare_step(
                     selected_flat_indices=selected_indices,
                     region_sampling_info=region_sampling_info,
                     bz_balance_info=bz_balance_info,
+                    channels=config.stokes_channels,
                 )
 
                 if apply_balanced_masks and log_region_stats and dataset_cached.region_sampling_info is not None:
@@ -1867,6 +1939,7 @@ def load_and_prepare_step(
         selected_flat_indices=selected_indices,
         region_sampling_info=region_sampling_info,
         bz_balance_info=bz_balance_info,
+        channels=config.stokes_channels,
     )
 
     if apply_balanced_masks and log_region_stats and dataset.region_sampling_info is not None:
@@ -3091,7 +3164,7 @@ def prepare_modest_epoch_snapshot(
         stokes_normalizer: Fitted Stokes normalizer.
 
     Returns:
-        Dict with ``stokes_input`` ``(n_pix, 2, 112)``, ``pred_nx``, ``pred_ny``,
+        Dict with ``stokes_input`` ``(n_pix, len(config.stokes_channels), 112)``, ``pred_nx``, ``pred_ny``,
         ``modest_logtau`` and ``gt_den`` (SPINOR's ``{"T", "Vz", "Bz"}`` cubes).
 
     Examples:
@@ -3141,9 +3214,7 @@ def prepare_modest_epoch_snapshot(
         stokes_for_norm = prediction_stokes
 
     norm_stokes = stokes_normalizer.transform(stokes_for_norm)
-    I_flat = norm_stokes["I"].reshape(pred_nx * pred_ny, -1)
-    V_flat = norm_stokes["V"].reshape(pred_nx * pred_ny, -1)
-    stokes_input = np.stack([I_flat, V_flat], axis=1).astype(np.float32)
+    stokes_input = stack_model_input(norm_stokes, config.stokes_channels)
 
     return {
         "stokes_input": stokes_input,
@@ -3671,27 +3742,8 @@ def train_pinn_model(config: TrainingConfig):
     
     # Initialize model (including temperature parameters)
     print("\nInitializing model...")
-    n_logtau = config.get_n_logtau()
-    model = PhysicsInformedMSCNN(
-        scales=config.scales,
-        in_channels=config.in_channels,
-        c1_filters=config.c1_filters,
-        c2_filters=config.c2_filters,
-        kernel_size=config.kernel_size,
-        pool_size=config.pool_size,
-        n_linear_layers=config.n_linear_layers,
-        output_features=3 * n_logtau,
-        lambda_wfa=config.lambda_wfa,
-        lambda_doppler=config.lambda_doppler,
-        lambda_temp=config.lambda_temp,
-        blos_physics_mode=config.blos_physics_mode,
-        blos_target_logtau=config.blos_target_logtau,
-        vlos_physics_mode=config.vlos_physics_mode,
-        vlos_target_logtau=config.vlos_target_logtau,
-        temp_physics_mode=config.temp_physics_mode,
-        temp_target_logtau=config.temp_target_logtau,
-    ).to(config.device)
-    
+    model = build_model(config).to(config.device)
+
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"  ✓ Model initialized with {n_params:,} trainable parameters")
     

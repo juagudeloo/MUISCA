@@ -105,7 +105,7 @@ def test_sanity_against_muram_step_110():
 
     Runs the real Stokes pipeline (LSF, Hinode resampling) on every fourth pixel in x and
     y, and prints a table of median T_BB - T_sim (K), its spread and the correlation at
-    log tau = 0, -0.1 and -0.2, next to the old linearized method. Use ``pytest -s`` to
+    log tau = 0, -0.1 and -0.2, next to the linearized method. Use ``pytest -s`` to
     see it. Skips when the step 110 files are missing.
     """
     from scripts.base_training import TrainingConfig, load_source_arrays
@@ -140,7 +140,7 @@ def test_sanity_against_muram_step_110():
     old = {0.0: -382, -0.1: -185, -0.2: -9}  # previous method (scene mean -> 6000 K, linearized)
     print("\ncontinuum indices", config.temp_continuum_indices, "->",
           np.round(stokes.wl[config.temp_continuum_indices], 4), "A")
-    print("old default [0, 1, 2, 3] ->", np.round(stokes.wl[[0, 1, 2, 3]], 4), "A")
+    print("indices [0, 1, 2, 3] ->", np.round(stokes.wl[[0, 1, 2, 3]], 4), "A")
     print(f"T_ref (I_norm = 1) = {_t_ref():.1f} K")
     print(f"{'log tau':>8} | {'median T_sim':>12} | {'old median':>10} | {'new median':>10} | {'new sd':>6} | {'corr':>5}")
     medians = {}

@@ -21,9 +21,8 @@ def _build_regions_to_run(args) -> list[tuple[str, tuple[int, int, int, int] | N
 
     With --regions-json: one or more named regions in a single process (model loading and
     normalizer setup happen once in main(), not per region -- that's the expensive part).
-    --include-whole additionally prepends "whole". Without --regions-json: unchanged
-    single-region behavior via --cropped-region/--crop-bounds/--crop-label, for backward
-    compatibility with existing commands.
+    --include-whole additionally prepends "whole". Without --regions-json: one region from
+    --cropped-region/--crop-bounds/--crop-label.
     """
     if not args.regions_json:
         if args.cropped_region:

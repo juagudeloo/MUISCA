@@ -2,14 +2,14 @@
 
 Two data sources use this module.
 
-* ``nicole_tau500`` (current). ``scripts/synthesis/generate_tau500_stokes.py`` reads the raw
+* ``nicole_tau500`` (default). ``scripts/synthesis/generate_tau500_stokes.py`` reads the raw
   cube with :meth:`MhdData.load_step`, builds its own tau_500 scale
   (``utils/tau500_opacity.py``) and has NICOLE synthesize the profiles. Training then uses
   :class:`StokesData` only as a container for the Hinode degradation (LSF, resampling) and
   :class:`MuramStepDataset` to serve normalized pixels.
 * ``muram_legacy``. :meth:`MhdData.compute_optical_depth` integrates a Rosseland-mean opacity
   table, :meth:`MhdData.remap_to_optical_depth` moves T, Vz and Bz onto that scale and
-  :meth:`StokesData.load_stokes` reads the older ``stokes_<step>.npy`` cubes.
+  :meth:`StokesData.load_stokes` reads the ``stokes_<step>.npy`` cubes.
 
 The module also holds the pixel-selection helpers used during training: granulation and
 polarization region masks, region balancing and |B_LOS|-strength balancing.
@@ -49,7 +49,7 @@ from utils.normalizer import MhdNormalizer, StokesNormalizer
 
 
 class MhdData:
-    """Load a MURaM snapshot and, on the legacy path, put it on an optical-depth scale.
+    """Load a MURaM snapshot and, for the ``muram_legacy`` source, put it on an optical-depth scale.
 
     Arrays are ``(nx, ny, nz)`` astropy Quantities in ``self.data`` (geometric height,
     z index increasing upward, 10 km per layer) and ``(nx, ny, n_logtau)`` Quantities in
@@ -261,7 +261,7 @@ class MhdData:
         print(f"  Reference layer (T ~ 5780 K) at z-index {self.z0}")
     
     def load_opacity_table(self, kappa_path: str):
-        """Build the Rosseland-mean opacity interpolator kappa(log P, log T) (legacy path only).
+        """Build the Rosseland-mean opacity interpolator kappa(log P, log T) (``muram_legacy`` source only).
 
         The table ``kappa.0.dat`` has three columns: temperature index, pressure index and
         opacity in cm^2 g^-1. The indices refer to a fixed grid of 56 values of log10 T (K)
@@ -310,8 +310,8 @@ class MhdData:
         print(f"  T range: [{Tk.min():.3f}, {Tk.max():.3f}] (log10 K)")
         print(f"  P range: [{Pk.min():.3f}, {Pk.max():.3f}] (log10 dyne/cm²)")
     
-    def compute_optical_depth(self, dz=10*u.km, baseline: float = 1e-5) -> np.ndarray:
-        """Integrate tau(z) = integral of kappa rho dz from the top of the box down (legacy path only).
+    def compute_optical_depth(self, dz=10*u.km) -> np.ndarray:
+        """Integrate tau(z) = integral of kappa rho dz from the top of the box down (``muram_legacy`` source only).
 
         kappa comes from :meth:`load_opacity_table` with T and P clipped to the table range.
         The integral uses the trapezoidal rule along z from the top layer (tau = 0) to the
@@ -324,7 +324,6 @@ class MhdData:
 
         Args:
             dz: Layer thickness, as a Quantity (default 10 km) or a number in cm.
-            baseline: Unused; kept for backward compatibility.
 
         Returns:
             log10 tau, ``(nx, ny, nz)``, also stored in ``self.logtau``.
@@ -1379,6 +1378,7 @@ class StokesData:
         otf = rfft2(kernel)
 
         def _blur(arr: np.ndarray) -> np.ndarray:
+            """Periodic convolution of a 2-D frame, or of every wavelength of a 3-D cube, with the PSF."""
             if arr.ndim == 2:
                 return irfft2(rfft2(arr) * otf, s=(nx, ny)).astype(arr.dtype, copy=False)
             out = np.empty(arr.shape, dtype=arr.dtype)
@@ -2055,6 +2055,49 @@ def build_bz_strength_balanced_indices(
 # ============================================================================
 # MuramStepDataset class - PyTorch Dataset for training
 # ============================================================================
+# Stokes channels of the model input, in order. The order is part of a
+# trained model's contract: its first convolution has one set of filters per channel.
+STOKES_CHANNELS = ("I", "Q", "U", "V")
+
+
+def stack_model_input(norm_stokes: Dict[str, np.ndarray], channels=STOKES_CHANNELS) -> np.ndarray:
+    """Flatten the pixels of normalized Stokes maps and stack the requested channels in order.
+
+    The one place that builds the model input from normalized profiles (training,
+    validation, analysis, MODEST and the NICOLE bridge).
+
+    Args:
+        norm_stokes: Normalized ``{parameter: (..., n_wl)}`` arrays (from
+            :meth:`StokesNormalizer.transform`), all with the same shape.
+        channels: The model's input channels, in order.
+
+    Returns:
+        ``(n_pixels, len(channels), n_wl)`` float32, with ``n_pixels`` the product of the
+        leading dimensions.
+
+    Raises:
+        KeyError: If a requested channel is missing from ``norm_stokes``.
+
+    Examples:
+        >>> norm = {k: np.full((2, 3, 5), float(i)) for i, k in enumerate("IQUV")}
+        >>> x = stack_model_input(norm, ("I", "V"))
+        >>> x.shape, x[0, :, 0].tolist()
+        ((6, 2, 5), [0.0, 3.0])
+    """
+    channels = tuple(channels)
+    missing = [c for c in channels if c not in norm_stokes]
+    if missing:
+        raise KeyError(
+            f"The model input needs Stokes {', '.join(missing)}, which these normalized profiles do "
+            "not have (missing from the source or from the normalization statistics)."
+        )
+    first = np.asarray(norm_stokes[channels[0]])
+    n_pixels = int(np.prod(first.shape[:-1]))
+    return np.stack(
+        [np.asarray(norm_stokes[c], dtype=np.float32).reshape(n_pixels, -1) for c in channels], axis=1
+    )
+
+
 class MuramStepDataset(Dataset):
     """PyTorch Dataset of one MURaM step: normalized Stokes input and MHD targets per pixel.
 
@@ -2064,7 +2107,8 @@ class MuramStepDataset(Dataset):
 
     Each item is a tuple of three tensors:
 
-    * ``stokes_input``: float32, ``(2, n_wl)``, normalized I and V in that order;
+    * ``stokes_input``: float32, ``(len(channels), n_wl)``, the normalized channels in
+      order (I, Q, U, V by default, :func:`stack_model_input`);
     * ``mhd_targets``: float32, ``(3 * n_tau,)``, normalized T, then Vz, then Bz, each
       ordered by node as in the normalizer;
     * ``spatial_indices``: int64, ``(2,)``, the pixel's (x, y) in the step.
@@ -2079,7 +2123,8 @@ class MuramStepDataset(Dataset):
         >>> sn.update(stokes); mn.update(mhd)
         >>> with contextlib.redirect_stdout(io.StringIO()):
         ...     _ = sn.finalize(); _ = mn.finalize()
-        >>> ds = MuramStepDataset(stokes, mhd, sn, mn, selected_flat_indices=np.array([5, 0, 5]))
+        >>> ds = MuramStepDataset(stokes, mhd, sn, mn, selected_flat_indices=np.array([5, 0, 5]),
+        ...                       channels=("I", "V"))
         >>> x, y, xy = ds[0]
         >>> len(ds), tuple(x.shape), tuple(y.shape), xy.tolist()
         (3, (2, 5), (12,), [2, 1])
@@ -2094,12 +2139,14 @@ class MuramStepDataset(Dataset):
         selected_flat_indices: Optional[np.ndarray] = None,
         region_sampling_info: Optional[Dict[str, Any]] = None,
         bz_balance_info: Optional[Dict[str, Any]] = None,
+        channels=STOKES_CHANNELS,
     ):
         """Normalize one step and flatten it into per-pixel samples.
 
         Args:
-            stokes_data: ``{"I", "V"}`` arrays of shape ``(nx, ny, n_wl)`` in continuum
-                units. An optional ``"hinode_wl"`` entry is kept as ``self.hinode_wl``.
+            stokes_data: Stokes arrays of shape ``(nx, ny, n_wl)`` in continuum units, with
+                at least the requested channels. An optional ``"hinode_wl"`` entry is kept
+                as ``self.hinode_wl``.
             mhd_data: ``{"T", "Vz", "Bz"}`` arrays of shape ``(nx, ny, n_tau)`` in K, km/s
                 and G.
             stokes_normalizer: Fitted :class:`StokesNormalizer`.
@@ -2108,8 +2155,10 @@ class MuramStepDataset(Dataset):
                 repeat. ``None`` serves every pixel once.
             region_sampling_info: Stored as is, for logging.
             bz_balance_info: Stored as is, for logging.
+            channels: The model's input channels, in order.
 
         Raises:
+            KeyError: If a channel is missing from ``stokes_data`` or the normalizer.
             ValueError: If ``selected_flat_indices`` is not 1-D, is empty or is out of range.
         """
         self.nx, self.ny = stokes_data['I'].shape[:2]
@@ -2125,10 +2174,8 @@ class MuramStepDataset(Dataset):
         norm_mhd = mhd_normalizer.transform(mhd_data)
         
         # Flatten spatial dimensions: (nx, ny, ...) -> (nx*ny, ...)
-        # Stokes input: (n_pixels, 2, nλ)
-        I_flat = norm_stokes['I'].reshape(self.n_pixels_full, -1)  # (n_pixels, 112)
-        V_flat = norm_stokes['V'].reshape(self.n_pixels_full, -1)
-        self.stokes_input = np.stack([I_flat, V_flat], axis=1)  # (n_pixels, 2, 112)
+        self.channels = tuple(channels)
+        self.stokes_input = stack_model_input(norm_stokes, self.channels)  # (n_pixels, n_ch, 112)
         
         # MHD targets: concatenate T, Vz, Bz along feature dimension
         # Each has shape (n_pixels, 21) -> concatenate to (n_pixels, 63)
@@ -2173,6 +2220,8 @@ class MuramStepDataset(Dataset):
 
 
 __all__ = [
+    "STOKES_CHANNELS",
+    "stack_model_input",
     "MhdData",
     "StokesData",
     "MuramStepDataset",

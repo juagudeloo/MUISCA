@@ -32,9 +32,10 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from matplotlib.gridspec import GridSpec
 
-from scripts.base_training import TrainingConfig, require_degradation_settings
+from scripts.base_training import TrainingConfig, require_run_settings
 from models.pinn_mscnn_model import PhysicsInformedMSCNN
 from utils.modest_data import transform_modest_stokes_profiles
+from utils.muram_data import STOKES_CHANNELS, stack_model_input
 
 try:
     from torchinfo import summary as torch_summary
@@ -473,13 +474,7 @@ def compute_distribution_similarity_metrics(x: np.ndarray, y: np.ndarray, bins: 
 
 
 class AnalysisModelPipeline:
-    """Find an experiment's flavors, load their checkpoints and predict in physical units.
-
-    Note:
-        :meth:`load_model` and the model summary assume 2 input channels and the default
-        architecture; a 4-channel checkpoint will not load (strict xfail in
-        ``tests/test_analysis.py``; reframe Phase 1c).
-    """
+    """Find an experiment's flavors, load their checkpoints and predict in physical units."""
 
     def __init__(
         self,
@@ -534,6 +529,7 @@ class AnalysisModelPipeline:
             lambda_wfa = 0.0
             lambda_doppler = 0.0
             lambda_temp = 0.0
+            stokes_channels = None
 
             if config_path.exists():
                 try:
@@ -544,6 +540,8 @@ class AnalysisModelPipeline:
                     lambda_wfa = float(phys_cfg.get("lambda_wfa", 0.0))
                     lambda_doppler = float(phys_cfg.get("lambda_doppler", 0.0))
                     lambda_temp = float(phys_cfg.get("lambda_temp", 0.0))
+                    saved_channels = raw_cfg.get("data_config", {}).get("stokes_channels")
+                    stokes_channels = None if saved_channels is None else tuple(saved_channels)
                 except Exception:
                     pass
 
@@ -570,6 +568,7 @@ class AnalysisModelPipeline:
                 "lambda_wfa": lambda_wfa,
                 "lambda_doppler": lambda_doppler,
                 "lambda_temp": lambda_temp,
+                "stokes_channels": stokes_channels,
                 "label": f"{experiment_key} ({self.experiment_root})",
                 "color": color,
             }
@@ -649,8 +648,8 @@ class AnalysisModelPipeline:
     def build_runtime_training_config(self, model_cfg: dict) -> TrainingConfig:
         """A :class:`TrainingConfig` with the flavor's physics settings, for re-running its data pipeline.
 
-        Missing physics entries fall back to the old defaults (``tau_averaged`` B_LOS, v_LOS
-        at -1.0, T at 0.0). The PSF and noise settings must be saved.
+        Every setting is read from the run's ``experiment_config.json``; nothing falls back
+        to a default.
 
         Args:
             model_cfg: One entry of :meth:`get_model_configs`.
@@ -659,8 +658,9 @@ class AnalysisModelPipeline:
             The configuration, with ``log_dir`` set to the pipeline's output folder.
 
         Raises:
-            ValueError: If the run has no ``experiment_config.json`` or it has no
-                ``spatial_psf`` or ``hinode_noise`` (it predates Phase 1b).
+            ValueError: If the run has no ``experiment_config.json`` or it lacks
+                ``spatial_psf``, ``hinode_noise`` or ``stokes_channels``.
+            KeyError: If the configuration lacks a training, physics or data setting.
 
         Examples:
             >>> cfg = pipe.build_runtime_training_config(configs["wfa_only"])  # doctest: +SKIP
@@ -674,8 +674,7 @@ class AnalysisModelPipeline:
         cfg_path = model_cfg.get("config_path")
         if cfg_path is None or not Path(cfg_path).exists():
             raise ValueError(
-                f"No experiment_config.json for this model ({cfg_path}); its PSF and noise settings "
-                "are unknown. Runs that old are analysed with the code at git tag paper-v1-results."
+                f"No experiment_config.json for this model ({cfg_path}); its settings are unknown."
             )
         with open(cfg_path, "r") as f:
             raw = json.load(f)
@@ -683,26 +682,27 @@ class AnalysisModelPipeline:
         train_cfg = raw.get("training_config", {})
         phys_cfg = raw.get("physics_config", {})
         data_cfg = raw.get("data_config", {})
-        require_degradation_settings(data_cfg, f"{cfg_path} (data_config)")
+        require_run_settings(data_cfg, f"{cfg_path} (data_config)")
 
         cfg_kwargs.update({
-            "data_path": raw.get("data_path", TrainingConfig().data_path),
-            "learning_rate": train_cfg.get("learning_rate", 1e-3),
-            "batch_size": int(train_cfg.get("batch_size", 512)),
-            "lambda_wfa": float(phys_cfg.get("lambda_wfa", model_cfg["lambda_wfa"])),
-            "lambda_doppler": float(phys_cfg.get("lambda_doppler", model_cfg["lambda_doppler"])),
-            "lambda_temp": float(phys_cfg.get("lambda_temp", model_cfg["lambda_temp"])),
-            "blos_physics_mode": phys_cfg.get("blos_physics_mode", "tau_averaged"),
-            "blos_target_logtau": phys_cfg.get("blos_target_logtau", None),
-            "vlos_physics_mode": phys_cfg.get("vlos_physics_mode", "single_height"),
-            "vlos_target_logtau": phys_cfg.get("vlos_target_logtau", -1.0),
-            "temp_physics_mode": phys_cfg.get("temp_physics_mode", "single_height"),
-            "temp_target_logtau": phys_cfg.get("temp_target_logtau", 0.0),
-            "temp_continuum_indices": phys_cfg.get("temp_continuum_indices", None),
-            "temp_continuum_wavelength": phys_cfg.get("temp_continuum_wavelength", None),
-            "logtau_values": data_cfg.get("logtau_values", None),
+            "data_path": raw["data_path"],
+            "learning_rate": train_cfg["learning_rate"],
+            "batch_size": int(train_cfg["batch_size"]),
+            "lambda_wfa": float(phys_cfg["lambda_wfa"]),
+            "lambda_doppler": float(phys_cfg["lambda_doppler"]),
+            "lambda_temp": float(phys_cfg["lambda_temp"]),
+            "blos_physics_mode": phys_cfg["blos_physics_mode"],
+            "blos_target_logtau": phys_cfg["blos_target_logtau"],
+            "vlos_physics_mode": phys_cfg["vlos_physics_mode"],
+            "vlos_target_logtau": phys_cfg["vlos_target_logtau"],
+            "temp_physics_mode": phys_cfg["temp_physics_mode"],
+            "temp_target_logtau": phys_cfg["temp_target_logtau"],
+            "temp_continuum_indices": phys_cfg["temp_continuum_indices"],
+            "temp_continuum_wavelength": phys_cfg["temp_continuum_wavelength"],
+            "logtau_values": data_cfg["logtau_values"],
             "spatial_psf": bool(data_cfg["spatial_psf"]),
             "hinode_noise": float(data_cfg["hinode_noise"]),
+            "stokes_channels": tuple(data_cfg["stokes_channels"]),
         })
         for key in ("psf_path", "psf_sampling_arcsec", "pixel_km"):
             if key in data_cfg:
@@ -716,8 +716,10 @@ class AnalysisModelPipeline:
     def load_model(self, config: dict) -> tuple[PhysicsInformedMSCNN, int]:
         """Load one flavor's checkpoint (evaluation mode).
 
-        The number of nodes is read from the output layer; the rest of the architecture is fixed
-        (scales 1, 2, 3; 2 input channels; 16 filters; kernel 5; pool 2; 4 dense layers).
+        The number of nodes is read from the output layer and the number of input channels
+        from the first convolution; the rest of the architecture is fixed (scales 1, 2, 3; 16
+        filters; kernel 5; pool 2; 4 dense layers). The model's Stokes channels, in order,
+        come from the run's ``stokes_channels`` and are stored as ``model.stokes_channels``.
 
         Args:
             config: One entry of :meth:`get_model_configs`.
@@ -726,7 +728,8 @@ class AnalysisModelPipeline:
             ``(model, n_tau)``.
 
         Raises:
-            ValueError: If the output size is not a multiple of 3.
+            ValueError: If the output size is not a multiple of 3, the run does not record its
+                channels or they do not match the checkpoint's input channels.
 
         Examples:
             >>> model, n_tau = pipe.load_model(configs["wfa_only"])  # doctest: +SKIP
@@ -736,10 +739,19 @@ class AnalysisModelPipeline:
         if output_features % 3 != 0:
             raise ValueError(f"Invalid output_features={output_features}; expected multiple of 3")
         n_tau = output_features // 3
+        in_channels = self._infer_in_channels_from_checkpoint(checkpoint)
+        channels = config.get("stokes_channels")
+        if not channels:
+            raise ValueError(
+                f"{config.get('config_path')} records no stokes_channels."
+            )
+        if len(channels) != in_channels:
+            raise ValueError(f"The run records channels {tuple(channels)} but its checkpoint has "
+                             f"{in_channels} input channels")
 
         model = PhysicsInformedMSCNN(
             scales=[1, 2, 3],
-            in_channels=2,
+            in_channels=in_channels,
             c1_filters=16,
             c2_filters=32,
             kernel_size=5,
@@ -753,8 +765,17 @@ class AnalysisModelPipeline:
         ).to(self.device)
 
         model.load_state_dict(checkpoint["model_state_dict"])
+        model.stokes_channels = tuple(channels)
         model.eval()
         return model, n_tau
+
+    @staticmethod
+    def _infer_in_channels_from_checkpoint(checkpoint: dict) -> int:
+        """Input channels of a checkpoint, from the first 1-D convolution's weight (out, in, kernel)."""
+        for key, value in checkpoint["model_state_dict"].items():
+            if key.endswith("weight") and getattr(value, "ndim", 0) == 3:
+                return int(value.shape[1])
+        raise KeyError("No 1-D convolution weight in checkpoint state_dict")
 
     @staticmethod
     def _infer_output_features_from_checkpoint(checkpoint: dict) -> int:
@@ -814,13 +835,13 @@ class AnalysisModelPipeline:
 
     @staticmethod
     def _print_model_summary(model: PhysicsInformedMSCNN, model_label: str, device) -> None:
-        """Print a torchinfo summary for a (1, 2, 112) input, or the module and parameter counts."""
+        """Print a torchinfo summary for a (1, n_channels, 112) input, or the module and parameter counts."""
         print(f"\n--- Torch summary: {model_label} ---")
         if torch_summary is not None:
             try:
                 torch_summary(
                     model,
-                    input_size=(1, 2, 112),
+                    input_size=(1, len(model.stokes_channels), 112),
                     device=str(device),
                     col_names=("input_size", "output_size", "num_params"),
                     depth=3,
@@ -1004,14 +1025,16 @@ class MuramDiagnosticPlots:
         self,
         stokes_input: np.ndarray,
         wavelengths: np.ndarray | None = None,
+        channels=STOKES_CHANNELS,
     ) -> None:
         """Plot the mean and standard deviation of the model's I and V input, in continuum units.
 
-        Silently does nothing unless the input has exactly 2 channels (I, V).
+        Silently does nothing unless the input's channels include I and V.
 
         Args:
-            stokes_input: ``(n, 2, n_wl)`` normalized input.
+            stokes_input: ``(n, len(channels), n_wl)`` normalized input.
             wavelengths: The wavelength axis in A (required, from the data's metadata).
+            channels: The input's channels, in order.
 
         Raises:
             ValueError: If ``wavelengths`` is missing or has the wrong length.
@@ -1020,7 +1043,8 @@ class MuramDiagnosticPlots:
             >>> plots.plot_stokes_mean_std(x, wavelengths=wl)  # doctest: +SKIP
         """
         arr = np.asarray(stokes_input, dtype=np.float32)
-        if arr.ndim != 3 or arr.shape[1] != 2:
+        channels = list(channels)
+        if arr.ndim != 3 or arr.shape[1] != len(channels) or not {"I", "V"} <= set(channels):
             return
 
         if wavelengths is None:
@@ -1036,8 +1060,8 @@ class MuramDiagnosticPlots:
                 "Ensure wavelengths are properly extracted from MODEST metadata."
             )
 
-        I_norm = arr[:, 0, :]
-        V_norm = arr[:, 1, :]
+        I_norm = arr[:, channels.index("I"), :]
+        V_norm = arr[:, channels.index("V"), :]
         I_mean_norm = np.mean(I_norm, axis=0)
         I_std_norm = np.std(I_norm, axis=0)
         V_mean_norm = np.mean(V_norm, axis=0)
@@ -1048,15 +1072,11 @@ class MuramDiagnosticPlots:
         V_mean = V_mean_norm
         V_std = V_std_norm
         if self.stokes_normalizer is not None and getattr(self.stokes_normalizer, "final_stats", None) is not None:
-            stats_i = self.stokes_normalizer.final_stats.get("I", {})
-            stats_v = self.stokes_normalizer.final_stats.get("V", {})
-            mu_i = float(stats_i.get("mean", 0.0))
-            sd_i = float(stats_i.get("std", 1.0))
-            mu_v = float(stats_v.get("mean", 0.0))
-            sd_v = float(stats_v.get("std", 1.0))
-            I_mean = I_mean_norm * sd_i + mu_i
+            sd_i = float(self.stokes_normalizer.final_stats.get("I", {}).get("std", 1.0))
+            sd_v = float(self.stokes_normalizer.final_stats.get("V", {}).get("std", 1.0))
+            I_mean = self.stokes_normalizer.denormalize("I", I_mean_norm)
             I_std = I_std_norm * abs(sd_i)
-            V_mean = V_mean_norm * sd_v + mu_v
+            V_mean = self.stokes_normalizer.denormalize("V", V_mean_norm)
             V_std = V_std_norm * abs(sd_v)
 
         fig, axes = plt.subplots(2, 1, figsize=(10, 7), sharex=True)
@@ -1206,6 +1226,7 @@ class MuramDiagnosticPlots:
         gt_den: dict[str, np.ndarray],
         stokes_input: np.ndarray | None = None,
         wavelengths: np.ndarray | None = None,
+        channels=STOKES_CHANNELS,
     ) -> None:
         """Make every panel and joint plot, the profile plot and the metrics CSV.
 
@@ -1214,6 +1235,7 @@ class MuramDiagnosticPlots:
             gt_den: MURaM cubes on the same nodes (resized to the prediction grid if needed).
             stokes_input: Model input for the profile plot, or ``None``.
             wavelengths: Its wavelength axis in A.
+            channels: The input's channels, in order.
 
         Examples:
             >>> MuramDiagnosticPlots(cfg, "wfa_only", step=198).generate(pred, gt, x, wl)  # doctest: +SKIP
@@ -1250,7 +1272,7 @@ class MuramDiagnosticPlots:
                     })
 
         if stokes_input is not None:
-            self.plot_stokes_mean_std(stokes_input=stokes_input, wavelengths=wavelengths)
+            self.plot_stokes_mean_std(stokes_input=stokes_input, wavelengths=wavelengths, channels=channels)
 
         self._write_metrics_csv()
 
@@ -1673,8 +1695,8 @@ class ModestDiagnosticPlots:
 
     Note:
         Paired metrics need the prediction on SPINOR's grid (``--downsample-prediction-input``);
-        otherwise only distribution metrics are computed. The sign-inversion options exist
-        only to undo the V x -1 applied on loading and are removed in reframe Phase 1d. The
+        otherwise only distribution metrics are computed. The sign-inversion options undo the
+        V x -1 applied on loading. The
         optional temperature calibration fits and evaluates a per-node bias on the same data.
     """
     def __init__(
@@ -1709,7 +1731,8 @@ class ModestDiagnosticPlots:
         self.modest_data = None
         self.modest_logtau = None
         self.modest_mhd_data = None
-        self.modest_stokes_input = None
+        self.modest_stokes_input = None   # I and V only, for the profile plot
+        self.modest_norm_stokes = None    # normalized parameters; each model stacks its channels
         self.pred_nx = None
         self.pred_ny = None
         self.n_tau_eff = None
@@ -1937,7 +1960,8 @@ class ModestDiagnosticPlots:
 
         The input is ``prediction_stokes`` from ``ModestData.load_all`` (downsampled to the
         observed grid with ``--downsample-prediction-input``), after the optional spectral
-        transforms of ``transform_modest_stokes_profiles``, normalized and stacked as I, V.
+        transforms of ``transform_modest_stokes_profiles``, normalized; :meth:`run` stacks
+        each model's channels.
 
         Args:
             n_tau: Number of the model's nodes (caps the SPINOR nodes used).
@@ -1985,10 +2009,8 @@ class ModestDiagnosticPlots:
             invert_direction=bool(getattr(self.args, "modest_stokes_invert_direction", False)),
         )
         self.pred_nx, self.pred_ny = prediction_stokes["I"].shape[:2]
-        norm_stokes = self.stokes_normalizer.transform(prediction_stokes)
-        I_flat = norm_stokes["I"].reshape(self.pred_nx * self.pred_ny, -1)
-        V_flat = norm_stokes["V"].reshape(self.pred_nx * self.pred_ny, -1)
-        self.modest_stokes_input = np.stack([I_flat, V_flat], axis=1).astype(np.float32)
+        self.modest_norm_stokes = self.stokes_normalizer.transform(prediction_stokes)
+        self.modest_stokes_input = stack_model_input(self.modest_norm_stokes, ("I", "V"))
         self.tau_indices = self._resolve_tau_indices(self.args.tau_indices, self.n_tau_eff)
         print(f"\nMODEST optical depth nodes: {[float(v) for v in self.modest_logtau]}")
         gt_nx, gt_ny = self.modest_mhd_data["T"].shape[:2]
@@ -2191,15 +2213,11 @@ class ModestDiagnosticPlots:
         V_std = V_std_norm
         stats = getattr(self.stokes_normalizer, "final_stats", None)
         if isinstance(stats, dict):
-            stats_i = stats.get("I", {})
-            stats_v = stats.get("V", {})
-            mu_i = float(stats_i.get("mean", 0.0))
-            sd_i = float(stats_i.get("std", 1.0))
-            mu_v = float(stats_v.get("mean", 0.0))
-            sd_v = float(stats_v.get("std", 1.0))
-            I_mean = I_mean_norm * sd_i + mu_i
+            sd_i = float(stats.get("I", {}).get("std", 1.0))
+            sd_v = float(stats.get("V", {}).get("std", 1.0))
+            I_mean = self.stokes_normalizer.denormalize("I", I_mean_norm)
             I_std = I_std_norm * abs(sd_i)
-            V_mean = V_mean_norm * sd_v + mu_v
+            V_mean = self.stokes_normalizer.denormalize("V", V_mean_norm)
             V_std = V_std_norm * abs(sd_v)
 
         fig, axes = plt.subplots(2, 1, figsize=(10, 7), sharex=True)
@@ -2255,7 +2273,7 @@ class ModestDiagnosticPlots:
                 continue
             pred_mhd = self.pipeline.predict_and_denormalize(
                 model=model,
-                stokes_input=self.modest_stokes_input,
+                stokes_input=stack_model_input(self.modest_norm_stokes, model.stokes_channels),
                 mhd_normalizer=self.mhd_normalizer,
                 pred_nx=self.pred_nx,
                 pred_ny=self.pred_ny,

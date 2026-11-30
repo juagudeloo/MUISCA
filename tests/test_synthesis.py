@@ -96,8 +96,8 @@ def test_nicole_signs_and_pixel_order(tmp_path):
 def test_default_wavelength_grid_is_the_observed_one(tmp_path):
     """The default NICOLE grid is the MODEST FITS grid (first 6300.8736 A, 21.477 mA steps).
 
-    The old hardcoded 6300.796 A start put every synthesized profile 0.0776 A (3.7 km/s)
-    off the observations.
+    A grid offset of 0.0776 A would shift every synthesized profile by 3.7 km/s against
+    the observations.
     """
     try:
         wl = hinode_wavelength_grid()

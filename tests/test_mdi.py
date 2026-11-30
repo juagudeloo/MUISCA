@@ -1,4 +1,4 @@
-"""Targets for the HMI/MDI-like velocity approximation and its loss term (reframe plan, Phase 1e).
+"""Targets for the HMI/MDI-like velocity approximation and its loss term.
 
 The approximation follows the MDI/HMI algorithm (Couvidat et al.): the first Fourier
 coefficients of I + V and I - V over a window around Fe I 6301.5 A give a phase, the
@@ -7,8 +7,8 @@ their mean, corrected with a lookup table built by shifting the mean MURaM profi
 known velocities. Positive is a redshift, the convention of the training target, SPINOR
 and the Doppler approximation.
 
-Every test is a strict xfail until Phase 1e implements ``compute_vlos_mdi``,
-``VLOS_MDI_METHOD`` and the ``mdi`` loss term.
+Every test is a strict xfail until ``compute_vlos_mdi``, ``VLOS_MDI_METHOD`` and the
+``mdi`` loss term exist.
 """
 import contextlib
 import io
@@ -21,7 +21,7 @@ import torch
 from utils.hinode_wavelengths import hinode_wavelength_grid
 from utils.physics_utils import ApproxInversions
 
-TARGET = "Agreed in the reframe plan (Phase 1e): MDI-like velocity flavor, not implemented yet."
+TARGET = "Not implemented: MDI-like velocity flavor."
 WL = hinode_wavelength_grid()
 LAMBDA0 = 6301.5012
 C_KMS = 299792.458

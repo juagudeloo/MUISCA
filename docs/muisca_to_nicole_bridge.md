@@ -540,10 +540,10 @@ chance. NICOLE synthesis is fast (≈1 s/pixel), so 15–20 pixels is cheap.
      meant a 90 G plage pixel and a 788 G sunspot pixel landed in the same
      bin — poor resolution exactly where the model's WFA accuracy is most in
      question.
-   - **Log-spaced edges** (current behavior) instead guarantee equal
+   - **Log-spaced edges** (the behavior used) instead guarantee equal
      **decade width** per bin, so each bin is a physically meaningful
      order-of-magnitude regime (e.g. ~0.03–0.7 G, 0.7–16 G, 16–400 G,
-     400–10000 G). Pixel *counts* per bin are no longer equal — a strong-field
+     400–10000 G). Pixel *counts* per bin are not equal — a strong-field
      bin may have few or zero candidates on a quiet-Sun-dominated crop — but
      the sampling loop already tolerates sparse/empty bins.
    - The floor for the log scale is derived from the data (`min` of the
@@ -665,9 +665,9 @@ not nested one level deeper under a region label). It contains:
   synthesized curve per model variant, on the same axes. Mirrors
   `SynthesisComparator.plot_overlay`'s layout (`figsize=(12,4)`, same
   titles/labels/save convention) for visual consistency with the
-  single-model overlays. If `selected_pixels.json` predates the overlay-tier
-  feature (no pixel has `is_overlay_example`), the script warns and falls
-  back to plotting every common pixel instead of producing zero PNGs.
+  single-model overlays. If no pixel in `selected_pixels.json` has
+  `is_overlay_example`, the script warns and plots every common pixel instead
+  of producing zero PNGs.
 
 If the requested models' pixel sets don't actually match (e.g. step 0 was
 run with mismatched seeds, or wasn't re-run after this fix), the script
@@ -1001,8 +1001,8 @@ These are not bugs — they are tradeoffs documented for awareness:
    extrapolate the temperature stratification deeper into the atmosphere on
    its own. For the 95-level example checkpoint this is moot (max log τ =
    +1.4 already), but for the canonical 21-level [−2.0, 0.0] grid it may
-   matter. Padding with HSRA was discussed in the plan and rejected for v1
-   on the basis that NICOLE's extrapolation is generally well-behaved. This
+   matter. The atmosphere is not padded with HSRA, because NICOLE's
+   extrapolation is generally well-behaved. This
    also does not apply when `--add-gt-pressure` is used, since NICOLE no
    longer integrates hydrostatic equilibrium in that mode at all.
 5. **`data/` is gitignored.** The bridge places its templates at

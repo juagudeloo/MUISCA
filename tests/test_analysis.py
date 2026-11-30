@@ -1,8 +1,8 @@
 """Tests for utils/analysis.py: metrics, labels, MODEST geometry and multi-model figures.
 
 The metrics feed the paper's tables, so they are checked against direct numpy formulas.
-Strict-xfail targets cover the agreed changes: four-channel checkpoints (Phase 1c), the
-MDI flavor's name and order (Phase 1e) and five-model comparison figures.
+Strict xfails mark behaviour not implemented yet: the MDI flavor's name and order and
+five-model comparison figures.
 """
 from pathlib import Path
 
@@ -120,44 +120,67 @@ def test_common_nodes_are_matched_between_spinor_and_the_model():
 
 
 def test_runtime_config_replays_the_degradation_a_run_was_trained_with(tmp_path):
-    """Analysis rebuilds a run's PSF and noise settings and refuses a run that does not record them.
+    """Analysis rebuilds a run's settings from its saved configuration and refuses incomplete ones.
 
-    The defaults blur the profiles with the Hinode PSF. A run without these settings (or
-    without an experiment_config.json) predates Phase 1b; analysing it with today's
-    defaults would change its MURaM metrics silently, so it raises and points to the git
-    tag that still analyses it.
+    A run without its PSF, noise or channel settings (or without an experiment_config.json)
+    would otherwise be analysed with the defaults, changing its metrics silently.
     """
     import json
     pipe = AnalysisModelPipeline("cpu", tmp_path)
     base = {"lambda_wfa": 0.0, "lambda_doppler": 0.0, "lambda_temp": 0.0}
+    physics = {"lambda_wfa": 10.0, "lambda_doppler": 0.0, "lambda_temp": 0.0,
+               "blos_physics_mode": "single_height", "blos_target_logtau": -0.8,
+               "vlos_physics_mode": "single_height", "vlos_target_logtau": -1.0,
+               "temp_physics_mode": "single_height", "temp_target_logtau": 0.0,
+               "temp_continuum_indices": [0, 1, 2, 3], "temp_continuum_wavelength": None}
+    saved = {"data_path": str(analysis.TrainingConfig().data_path),
+             "training_config": {"learning_rate": 1e-3, "batch_size": 256},
+             "physics_config": physics,
+             "data_config": {"spatial_psf": False, "hinode_noise": 0.0, "stokes_channels": ["I", "V"],
+                             "logtau_values": None, "psf_path": "hinode-MODEST/PSFs/x.fits"}}
     new = tmp_path / "new.json"
-    new.write_text(json.dumps({"data_config": {"spatial_psf": False, "hinode_noise": 0.0,
-                                               "psf_path": "hinode-MODEST/PSFs/x.fits"}}))
+    new.write_text(json.dumps(saved))
     cfg_new = pipe.build_runtime_training_config({**base, "config_path": str(new)})
     assert (cfg_new.spatial_psf, cfg_new.hinode_noise, cfg_new.psf_path) == (False, 0.0, "hinode-MODEST/PSFs/x.fits")
+    assert (cfg_new.stokes_channels, cfg_new.lambda_wfa, cfg_new.batch_size) == (("I", "V"), 10.0, 256)
+    del saved["physics_config"]["vlos_target_logtau"]
+    new.write_text(json.dumps(saved))
+    with pytest.raises(KeyError, match="vlos_target_logtau"):
+        pipe.build_runtime_training_config({**base, "config_path": str(new)})
     old = tmp_path / "old.json"
     old.write_text(json.dumps({"data_config": {"seed": 1}}))
     for path in (str(old), None, str(tmp_path / "missing.json")):
-        with pytest.raises(ValueError, match="paper-v1-results"):
+        with pytest.raises(ValueError, match="has no|No experiment_config"):
             pipe.build_runtime_training_config({**base, "config_path": path})
 
 
-# --- Targets for the agreed changes ------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="Agreed in the reframe plan (Phase 1c): checkpoints with I, Q, U, V inputs "
-                   "load in the analysis. Today AnalysisModelPipeline.load_model hardcodes 2 input channels.")
 def test_pipeline_loads_a_four_channel_checkpoint(tmp_path):
-    """``load_model`` reads the number of input channels from the checkpoint (here 4) instead of assuming 2."""
+    """``load_model`` reads the number of input channels from the checkpoint (here 4) instead of assuming 2.
+
+    The channels and their order come from the run (every caller stacks the input with
+    ``model.stokes_channels``); a run that records none, or a list that disagrees with the
+    checkpoint, is refused.
+    """
     from models.pinn_mscnn_model import PhysicsInformedMSCNN
     model = PhysicsInformedMSCNN(scales=[1, 2, 3], in_channels=4, output_features=135)
     path = tmp_path / "final_model.pth"
     torch.save({"model_state_dict": model.state_dict()}, path)
     pipe = AnalysisModelPipeline("cpu", tmp_path)
-    loaded, n_tau = pipe.load_model({"path": path, "lambda_wfa": 0.0, "lambda_doppler": 0.0, "lambda_temp": 0.0})
+    base = {"path": path, "lambda_wfa": 0.0, "lambda_doppler": 0.0, "lambda_temp": 0.0}
+    loaded, n_tau = pipe.load_model({**base, "stokes_channels": ("I", "Q", "U", "V")})
     assert n_tau == 45 and loaded(torch.zeros(1, 4, 112)).shape == (1, 135)
+    assert loaded.stokes_channels == ("I", "Q", "U", "V")
+    with pytest.raises(ValueError, match="input channels"):
+        pipe.load_model({**base, "stokes_channels": ("I", "V")})
+    with pytest.raises(ValueError, match="records no stokes_channels"):
+        pipe.load_model({**base, "stokes_channels": None})
 
 
-@pytest.mark.xfail(strict=True, reason="Agreed in the reframe plan (Phase 1e): the MDI flavor appears in every "
+# --- Not implemented yet -------------------------------------------------------------------
+
+
+@pytest.mark.xfail(strict=True, reason="Not implemented: the MDI flavor appears in every "
                    "figure and table with its own name, after the Doppler flavor.")
 def test_mdi_flavor_has_a_display_name_and_a_place_in_the_order():
     """``mdi_only`` is shown as "MDI" and sits right after ``doppler_only`` in the canonical order."""
@@ -166,7 +189,7 @@ def test_mdi_flavor_has_a_display_name_and_a_place_in_the_order():
     assert order.index("mdi_only") == order.index("doppler_only") + 1
 
 
-@pytest.mark.xfail(strict=True, reason="Agreed in the reframe plan: five flavors (baseline, WFA, Doppler, Black "
+@pytest.mark.xfail(strict=True, reason="Not implemented: five flavors (baseline, WFA, Doppler, Black "
                    "Body, MDI). The combined scatter grid is a fixed 2 x 2 and drops the fifth model.")
 def test_combined_scatter_grid_shows_every_model(tmp_path, monkeypatch):
     """With five models, the combined scatter figure has one titled panel per model."""

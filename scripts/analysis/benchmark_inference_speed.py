@@ -47,7 +47,7 @@ MODEL_TYPE = "no_physics"   # the architecture, and hence the cost, is the same 
 PREDICTIONS_H5 = (ROOT / "output" / "synthesis" / EXPERIMENT_ROOT / "modest" / MODEL_TYPE
                   / "sunspot" / "predictions.h5")
 NX, NY = 480, 480           # one MURaM-sized map
-N_WL, N_CHANNELS = 112, 2   # Hinode/SOT-SP grid, Stokes I and V
+N_WL = 112                  # Hinode/SOT-SP grid
 
 
 def cpu_model() -> str:
@@ -135,7 +135,7 @@ def time_muisca(device: torch.device, n_threads: int | None, repeats: int) -> li
     if n_threads is not None:
         torch.set_num_threads(n_threads)
     model = load_model(device)
-    x = torch.randn(NX * NY, N_CHANNELS, N_WL)
+    x = torch.randn(NX * NY, len(model.stokes_channels), N_WL)
     times = []
     with torch.no_grad():
         model(x[:4096].to(device))   # warm-up

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**MUISCA** — a physics-informed multi-scale CNN that inverts solar spectropolarimetric observations (Stokes I and V profiles) to recover atmospheric stratifications of temperature (T), line-of-sight velocity (V_LOS), and line-of-sight magnetic field (B_LOS) across 45 optical depth nodes (log τ500 from −3.0 to 1.4, step 0.1).
+**MUISCA** — a physics-informed multi-scale CNN that inverts solar spectropolarimetric observations (Stokes I, Q, U and V profiles) to recover atmospheric stratifications of temperature (T), line-of-sight velocity (V_LOS), and line-of-sight magnetic field (B_LOS) across 45 optical depth nodes (log τ500 from −3.0 to 1.4, step 0.1).
 
 ## Environment
 
@@ -90,11 +90,11 @@ MURaM 3D simulation cubes (T, Vz, Bz at geometric height)
   → MuramStepDataset → DataLoader → fresh Gaussian noise per batch (hinode_noise) → training
 ```
 
-The PSF (`spatial_psf`, the 0.16″ Hinode PSF resampled to the 25 km MURaM grid) is cached with the profiles; the noise (`hinode_noise` = 1.2e-3 of the continuum, measured in MODEST) is never cached, and validation and analysis inputs are noiseless. Runs saved without these settings, and normalization statistics that do not record their velocity convention and degradation, are refused; git tag `paper-v1-results` is the last code that analyses the models of the first paper draft.
+The PSF (`spatial_psf`, the 0.16″ Hinode PSF resampled to the 25 km MURaM grid) is cached with the profiles; the noise (`hinode_noise` = 1.2e-3 of the continuum, measured in MODEST) is never cached, and validation and analysis inputs are noiseless. Runs saved without these settings, and normalization statistics that do not record their velocity convention and degradation, are refused.
 
 ### Model Architecture
 
-`MSCNNInversionModel` (`models/mscnn_model.py`) takes `(batch, 2, 112)` — Stokes I and V at 112 wavelengths — and passes it through `MultiScaleFeatureMapping` which coarse-grains the input at scales 1×, 2×, 3×, applies Conv1d+ReLU+MaxPool at each scale, concatenates features, then passes through 4 dense layers to output `(batch, 135)` = 3 parameters × 45 τ nodes (T, then Vz, then Bz).
+`MSCNNInversionModel` (`models/mscnn_model.py`) takes `(batch, n_channels, 112)` — the Stokes channels of `TrainingConfig.stokes_channels` (default I, Q, U, V, in that order; stacked everywhere by `utils/muram_data.py: stack_model_input`) at 112 wavelengths — and passes it through `MultiScaleFeatureMapping` which coarse-grains the input at scales 1×, 2×, 3×, applies Conv1d+ReLU+MaxPool at each scale, concatenates features, then passes through 4 dense layers to output `(batch, 135)` = 3 parameters × 45 τ nodes (T, then Vz, then Bz).
 
 `PhysicsInformedMSCNN` (`models/pinn_mscnn_model.py`) extends this base with physics regularization losses.
 

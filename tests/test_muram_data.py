@@ -165,7 +165,7 @@ def test_resample_to_hinode_gives_112_points_on_the_fits_grid():
 
     A smooth line resampled from the 10 mA synthesis grid must match the line evaluated
     directly on the Hinode grid within 1e-4 (continuum units). Passing a grid shifted by
-    the old hardcoded offset (0.0776 A, a spurious 3.7 km/s) must fail loudly.
+    0.0776 A (a spurious 3.7 km/s) must fail loudly.
     """
     from utils.hinode_wavelengths import hinode_wavelength_grid
     try:
@@ -290,8 +290,6 @@ def test_dataset_targets_and_pixels_match_the_normalizer(tmp_path):
 
 # --- Physical consistency of the training data -------------------------------------------
 
-# The generator was fixed in reframe Phase 1a (v_LOS = -Vz, Bx and By passed to NICOLE) and
-# every step was regenerated with it on 2026-11-27.
 
 @pytest.mark.skipif(not (MURAM_DIR / "stokes_110_nicole_tau500.npy").exists(), reason="step 110 files absent")
 @pytest.mark.data
@@ -317,13 +315,8 @@ def test_training_granules_are_blueshifted():
     assert np.corrcoef(ic.ravel(), v.ravel())[0, 1] < -0.2
 
 
-# --- Targets for reframe Phases 1a and 1c: Q and U as inputs --------------------------------
+# --- Q and U as inputs -------------------------------------------------------------------
 
-IQUV_TARGET = ("Agreed in the reframe plan: Stokes Q and U become model inputs (Phase 1c), which "
-               "needs the transverse field in the training synthesis (Phase 1a). Today only I and V are used.")
-
-
-@pytest.mark.xfail(strict=True, reason=IQUV_TARGET)
 def test_dataset_serves_four_stokes_channels_in_iquv_order(tmp_path):
     """Each sample's input is ``(4, n_wl)``: normalized I, Q, U, V in that order.
 
@@ -428,8 +421,6 @@ def test_spatial_psf_keeps_the_mean_and_lowers_the_contrast():
         assert (s.data[k].std((0, 1)) < 0.67 * before[k].std((0, 1))).all()
 
 
-@pytest.mark.xfail(strict=True, reason="Agreed in the reframe plan (Phase 1c): one helper, "
-                   "utils.muram_data.stack_model_input, builds the model input everywhere.")
 def test_stack_model_input_orders_channels_as_requested():
     """``stack_model_input`` flattens pixels and stacks the requested channels in the given order."""
     from utils.muram_data import stack_model_input

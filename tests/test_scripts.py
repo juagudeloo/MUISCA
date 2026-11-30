@@ -53,7 +53,7 @@ def test_chi2_bootstrap_is_paired_and_reproducible():
     assert (s1["lo"] <= s1["median"]).all() and (s1["median"] <= s1["hi"]).all()
 
 
-@pytest.mark.xfail(strict=True, reason="Agreed in the reframe plan (Phases 2 and 3): five flavors including MDI, "
+@pytest.mark.xfail(strict=True, reason="Not implemented: five flavors including MDI, "
                    "and step 150 as the held-out step for the approximation table.")
 def test_paper_tables_cover_five_models_on_the_new_validation_step():
     """The tables list baseline, WFA, Doppler, MDI and Black Body, and the approximation table uses step 150."""
@@ -116,7 +116,7 @@ def test_finetuning_refuses_a_base_run_without_a_balancing_node(tmp_path):
     run.mkdir(parents=True)
     torch.save({"model_state_dict": PhysicsInformedMSCNN(scales=[1], output_features=135).state_dict()},
                run / "final_model.pth")
-    degradation = {"spatial_psf": False, "hinode_noise": 0.0}
+    degradation = {"spatial_psf": False, "hinode_noise": 0.0, "stokes_channels": ["I", "V"]}
     (run / "experiment_config.json").write_text(json.dumps(
         {"physics_config": {"lambda_wfa": 10.0}, "data_config": {"bz_balance_tau_idx": None, **degradation}}))
     with pytest.raises(ValueError, match="bz_balance_tau_idx"):
@@ -125,14 +125,14 @@ def test_finetuning_refuses_a_base_run_without_a_balancing_node(tmp_path):
         {"physics_config": {"lambda_wfa": 10.0}, "data_config": {"bz_balance_tau_idx": 44, **degradation}}))
     cfg, _ = finetune.load_and_adapt_config(run / "final_model.pth", finetune_epochs_override=3)
     assert (cfg.lambda_wfa, cfg.apply_bz_bin_balance, cfg.bz_balance_scope, cfg.n_epochs) == (10.0, True, "global", 3)
-    # The base run's degradation is kept, not replaced by today's defaults.
-    assert (cfg.spatial_psf, cfg.hinode_noise) == (False, 0.0)
+    # The base run's degradation and channels are kept, not replaced by the defaults.
+    assert (cfg.spatial_psf, cfg.hinode_noise, cfg.stokes_channels) == (False, 0.0, ("I", "V"))
 
 
 def test_finetuning_refuses_a_base_run_without_its_degradation_settings(tmp_path):
-    """A base run without ``spatial_psf`` and ``hinode_noise`` predates Phase 1b and is refused.
+    """A base run without ``spatial_psf`` and ``hinode_noise`` is refused.
 
-    Fine-tuning it with today's defaults would switch it to blurred, noisy profiles halfway
+    Fine-tuning it with the defaults could switch it to differently degraded profiles halfway
     through its training.
     """
     import scripts.finetune as finetune

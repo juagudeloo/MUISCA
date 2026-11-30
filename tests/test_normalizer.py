@@ -1,7 +1,7 @@
 """Tests for utils/normalizer.py (MhdNormalizer, StokesNormalizer).
 
-Each test checks a mathematical property of the normalization, so a regression like the
-B0-rescale bug fixed in commit 4cb32af (Bz std ~3.5x too large) fails loudly.
+Each test checks a mathematical property of the normalization, so a wrong scale (e.g. a Bz
+std 3.5 times too large from an unrescaled B0) fails loudly.
 """
 import numpy as np
 import pytest
@@ -82,12 +82,11 @@ def test_round_trip_is_identity(fitted, param):
 
 @pytest.mark.xfail(
     reason="Known inconsistency: 'centered' transform divides by std without subtracting the "
-    "mean, but denormalize adds the mean back, shifting Vz by +mean(tau). To be fixed in the "
-    "reframe plan, Phase 1.",
+    "mean, but denormalize adds the mean back, shifting Vz by +mean(tau).",
     strict=True,
 )
 def test_vz_round_trip_is_identity(fitted):
-    """Same round trip for Vz (km/s). It fails today on purpose (strict xfail).
+    """Same round trip for Vz (km/s); a known bug (strict xfail).
 
     The "centered" transform divides by the std without subtracting the mean, but
     ``denormalize`` adds the mean back, so the round trip shifts Vz by +mean(tau)
@@ -153,9 +152,9 @@ def test_save_load_round_trip(fitted, tmp_path):
 
 
 def test_saved_statistics_record_the_velocity_convention(fitted, tmp_path):
-    """The MHD JSON stores which velocity its Vz statistics describe; older files load as None.
+    """The MHD JSON stores which velocity its Vz statistics describe; files without it load as None.
 
-    Regenerated steps carry v_los = -Vz. Training compares this record with the data's
+    The steps carry v_los = -Vz. Training compares this record with the data's
     convention (``check_normalizer_velocity_target``), so statistics of +Vz cannot normalize
     v_los with a mean of the wrong sign.
     """
@@ -206,13 +205,8 @@ def test_stokes_stats_and_round_trip(tmp_path):
     assert loaded.final_stats == norm.final_stats
 
 
-# --- Target for reframe Phase 1c: Q and U as inputs ---------------------------------------
+# --- Q and U as inputs -------------------------------------------------------------------
 
-IQUV_TARGET = ("Agreed in the reframe plan (Phase 1c): Stokes Q and U become model inputs, so the "
-               "Stokes normalizer must handle them. Today it only knows I and V.")
-
-
-@pytest.mark.xfail(strict=True, reason=IQUV_TARGET)
 def test_stokes_normalizer_handles_q_and_u():
     """StokesNormalizer accumulates, applies and inverts statistics for all four Stokes parameters.
 
@@ -244,7 +238,7 @@ def test_stokes_statistics_record_the_degradation_of_their_profiles(tmp_path):
 
     Training refuses statistics of differently degraded profiles
     (``check_stokes_normalizer_degradation``), so the record must survive the round trip,
-    and files without it (before Phase 1b) must still load with ``degradation`` None.
+    and files without it load with ``degradation`` None.
     """
     norm = StokesNormalizer()
     norm.update(_stokes())

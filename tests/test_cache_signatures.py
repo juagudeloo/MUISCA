@@ -4,12 +4,10 @@ Training caches data in two layers (see utils/cache_manage.py). The per-step cac
 degraded Stokes profiles, the MHD targets and the physics approximations, all un-normalized.
 The balanced cache holds normalized tensors and the approximations again. If a setting
 changes what a layer stores but not that layer's signature, the cache silently serves stale
-data. This happened before: the black-body approximation was changed and the balanced cache
-kept serving the old temperatures.
+data.
 
-Each test changes one setting and checks that the relevant signature changes. Since Phase 1b
-the balanced signature contains the whole per-step signature and the SHA-256 of both
-normalization files, which closed the gaps that were strict xfails here.
+Each test changes one setting and checks that the relevant signature changes. The balanced
+signature contains the whole per-step signature and the SHA-256 of both normalization files.
 """
 import dataclasses
 
@@ -67,20 +65,28 @@ BALANCED_CASES = [
 ]
 
 
-# Settings added by the reframe plan (Phase 1c): they change what both caches store.
-NEW = "Agreed in the reframe plan: new setting, not in TrainingConfig yet."
-PHASE1_CASES = [
-    pytest.param({"spatial_psf": False}, id="spatial_psf (Phase 1b)"),
-    pytest.param({"stokes_channels": ("I", "V")}, id="stokes_channels (Phase 1c)",
-                 marks=pytest.mark.xfail(strict=True, reason=NEW)),
+BOTH_CASES = [
+    pytest.param({"spatial_psf": False}, id="spatial_psf"),
 ]
 
 
-@pytest.mark.parametrize("changes", PHASE1_CASES)
-def test_new_settings_change_both_signatures(changes):
-    """The PSF and channel settings change both cache signatures (each changes the cached input)."""
+@pytest.mark.parametrize("changes", BOTH_CASES)
+def test_profile_settings_change_both_signatures(changes):
+    """The PSF setting changes both cache signatures (it changes the cached profiles)."""
     assert _raw_hash(_variant(**changes)) != _raw_hash(TrainingConfig())
     assert _balanced_hash(_variant(**changes)) != _balanced_hash(TrainingConfig())
+
+
+@pytest.mark.parametrize("channels", [("I", "V"), ("I", "V", "Q", "U")], ids=["I V", "reordered"])
+def test_input_channels_change_only_the_balanced_signature(channels):
+    """The channel set and order change the balanced signature but not the per-step one.
+
+    The balanced cache stores the stacked, normalized model input, so a 2-channel or
+    reordered input must not reuse it. The per-step cache stores all four Stokes parameters
+    whatever the model uses, so runs with different channels share it.
+    """
+    assert _raw_hash(_variant(stokes_channels=channels)) == _raw_hash(TrainingConfig())
+    assert _balanced_hash(_variant(stokes_channels=channels)) != _balanced_hash(TrainingConfig())
 
 
 @pytest.mark.parametrize("changes", RAW_CASES)
@@ -99,9 +105,8 @@ def test_setting_changes_the_balanced_cache_signature(changes):
 
     The balanced cache copies the approximations and stores tensors normalized with the
     current statistics, so the approximation settings and the normalization statistics
-    must all be part of its signature. Otherwise, recomputing the statistics (as the
-    pending Bz-normalization retrain requires) would train on tensors normalized with the
-    old ones.
+    must all be part of its signature. Otherwise, recomputed statistics would train on
+    tensors normalized with the previous ones.
     """
     assert _balanced_hash(_variant(**changes)) != _balanced_hash(TrainingConfig())
 
@@ -129,8 +134,7 @@ def test_regenerated_source_files_change_both_signatures(tmp_path):
     """Rewriting a step's source files (same names, new content) changes both cache hashes.
 
     Regenerated steps keep their file names, so without the source fingerprint the caches
-    would keep serving the old profiles and targets (e.g. the old velocity sign) after a
-    regeneration.
+    would serve stale profiles and targets after a regeneration.
     """
     sim = tmp_path / "muram-simulation"
     sim.mkdir()
@@ -147,9 +151,8 @@ def test_regenerated_source_files_change_both_signatures(tmp_path):
 def test_recomputed_normalization_statistics_change_the_balanced_signature(tmp_path):
     """Rewriting a normalization JSON in place (same path, new content) changes the balanced hash.
 
-    The balanced cache stores normalized tensors. Recomputing the statistics (the pending
-    retrain does) keeps the file names, so the path alone would let the cache serve tensors
-    normalized with the old statistics.
+    The balanced cache stores normalized tensors. Recomputed statistics keep the file names,
+    so the path alone would let the cache serve tensors normalized with stale statistics.
     """
     stats = tmp_path / "normalization_stats" / "nicole_tau500"
     stats.mkdir(parents=True)

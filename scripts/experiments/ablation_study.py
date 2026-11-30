@@ -54,7 +54,7 @@ from mlflow.types import Schema, TensorSpec
 from utils.hinode_wavelengths import N_WL_OBSERVED
 from utils.mlflow_utils import default_tracking_uri, finite_metrics, flatten_params
 from scripts.base_training import (
-    TrainingConfig, set_global_seed,
+    TrainingConfig, set_global_seed, build_model,
     load_and_prepare_step, validate, train_epoch, MetricsLogger,
     initialize_wfa_gate_state, update_wfa_gate_state,
     compute_global_bz_balancing_indices, check_normalization_matches_run,
@@ -232,10 +232,11 @@ def generate_training_data_histograms(
         }
 
         stokes_input = np.asarray(dataset.stokes_input, dtype=np.float32)
-        if stokes_input.ndim == 3 and stokes_input.shape[1] == 2 and stokes_input.shape[2] == 112:
+        channels = list(dataset.channels)
+        if stokes_input.ndim == 3 and {'I', 'V'} <= set(channels) and stokes_input.shape[2] == 112:
             stokes_step = {
-                'I': stokes_input[:, 0, :],
-                'V': stokes_input[:, 1, :],
+                'I': stokes_input[:, channels.index('I'), :],
+                'V': stokes_input[:, channels.index('V'), :],
             }
             for key in ('I', 'V'):
                 values = stokes_step[key]
@@ -389,9 +390,7 @@ def generate_training_data_histograms(
         }
 
     stokes_stats = stokes_normalizer.final_stats if stokes_normalizer.final_stats is not None else {}
-    mean_i = float(stokes_stats.get('I', {}).get('mean', 0.0))
     std_i = float(stokes_stats.get('I', {}).get('std', 1.0))
-    mean_v = float(stokes_stats.get('V', {}).get('mean', 0.0))
     std_v = float(stokes_stats.get('V', {}).get('std', 1.0))
 
     I_norm = sampled_stokes['I']
@@ -407,9 +406,9 @@ def generate_training_data_histograms(
         V_mean_norm = np.mean(V_norm, axis=0)
         V_std_norm = np.std(V_norm, axis=0)
 
-        I_mean_den = I_mean_norm * std_i + mean_i
+        I_mean_den = stokes_normalizer.denormalize('I', I_mean_norm)
         I_std_den = I_std_norm * abs(std_i)
-        V_mean_den = V_mean_norm * std_v + mean_v
+        V_mean_den = stokes_normalizer.denormalize('V', V_mean_norm)
         V_std_den = V_std_norm * abs(std_v)
 
         fig, axes = plt.subplots(2, 1, figsize=(10, 7), sharex=True)
@@ -1635,15 +1634,17 @@ def run_single_experiment(
             'psf_sampling_arcsec': float(config.psf_sampling_arcsec),
             'pixel_km': float(config.pixel_km),
             'hinode_noise': float(config.hinode_noise),
+            # Input channels, in order; analysis and fine-tuning stack the input with them.
+            'stokes_channels': list(config.stokes_channels),
         },
         'model_config': {
-            'scales': [1, 2, 3],
-            'in_channels': 2,
+            'scales': list(config.scales),
+            'in_channels': int(config.in_channels),
             'c1_filters': config.c1_filters,
-            'c2_filters': 32,
-            'kernel_size': 5,
-            'pool_size': 2,
-            'n_linear_layers': 4,
+            'c2_filters': config.c2_filters,
+            'kernel_size': config.kernel_size,
+            'pool_size': config.pool_size,
+            'n_linear_layers': config.n_linear_layers,
         },
         'device': config.device,
         'data_path': str(config.data_path),
@@ -1673,25 +1674,7 @@ def run_single_experiment(
 
     # Initialize model
     n_logtau = config.get_n_logtau()
-    model = PhysicsInformedMSCNN(
-        scales=[1, 2, 3],
-        in_channels=2,
-        c1_filters=config.c1_filters,
-        c2_filters=32,
-        kernel_size=5,
-        pool_size=2,
-        n_linear_layers=4,
-        output_features=3 * n_logtau,
-        lambda_wfa=config.lambda_wfa,
-        lambda_doppler=config.lambda_doppler,
-        lambda_temp=config.lambda_temp,
-        blos_physics_mode=config.blos_physics_mode,
-        blos_target_logtau=config.blos_target_logtau,
-        vlos_physics_mode=config.vlos_physics_mode,
-        vlos_target_logtau=config.vlos_target_logtau,
-        temp_physics_mode=config.temp_physics_mode,
-        temp_target_logtau=config.temp_target_logtau,
-    ).to(config.device)
+    model = build_model(config).to(config.device)
     
     optimizer = torch.optim.Adam(
         model.parameters(),
@@ -1798,6 +1781,11 @@ def run_single_experiment(
             stokes_normalizer=stokes_normalizer,
         )
         print("  ✓ MODEST test snapshot prepared")
+    except KeyError as e:
+        # MODEST has no Q and U, so a model fed Q or U cannot run on it.
+        print(f"  ⚠ MODEST test snapshot SKIPPED: {e} This run will have no per-epoch MODEST "
+              "metrics or plots.")
+        modest_snapshot = None
     except Exception as e:
         print(f"  ⚠ Failed to prepare MODEST test snapshot: {e}")
         modest_snapshot = None
@@ -2112,7 +2100,7 @@ def run_single_experiment(
     # pytorch flavor, in addition to (not instead of) output/, which is what finetune.py and
     # the analysis pipeline resolve by path. Note a model reloaded from MLflow is ready for
     # inference but needs set_physics_context() again before it can compute physics losses.
-    mlflow.log_artifact(str(config_path))            # re-log: now carries the runtime block
+    mlflow.log_artifact(str(config_path))            # re-log with the runtime block
     mlflow.log_metrics(finite_metrics({
         "final_val_loss": val_loss_history[-1],
         "training_time_minutes": training_time,
@@ -2300,6 +2288,10 @@ def main():
     parser.add_argument('--hinode-noise', '--hinode_noise', dest='hinode_noise', type=float, default=1.2e-3,
                        help='Gaussian noise sigma added to every training batch, in units of the HSRA '
                             'continuum (default 1.2e-3, measured in MODEST Q, U and V; 0 disables it)')
+    parser.add_argument('--stokes-channels', '--stokes_channels', dest='stokes_channels', nargs='+',
+                       choices=['I', 'Q', 'U', 'V'], default=['I', 'Q', 'U', 'V'],
+                       help='Stokes channels of the model input, in order (default I Q U V; '
+                            '"I V" for the I/V-only baseline)')
     parser.add_argument('--no-cache', action='store_true',
                        help='Disable data caching')
     parser.add_argument('--cache-dir', '--cache_dir', dest='cache_dir', type=str, default=None,
@@ -2693,6 +2685,7 @@ def main():
             data_source=args.data_source,
             spatial_psf=bool(args.spatial_psf),
             hinode_noise=float(args.hinode_noise),
+            stokes_channels=tuple(args.stokes_channels),
             **common_epoch_plot_kwargs,
         )
 

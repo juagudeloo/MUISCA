@@ -55,9 +55,7 @@ def main():
     p.add_argument("--nicole-assets", type=Path,
                    default=Path("/scratchsan/observatorio/juagudeloo/MUISCA/data/nicole_assets"))
     # Default None -> SynthesisConfig derives the grid from the MODEST FITS header
-    # (utils.hinode_wavelengths). Pass these only to deliberately override it; the
-    # old hardcoded 6300.796 / 21.5 defaults were 0.0776 A (~3.7 km/s) off the
-    # observed axis.
+    # (utils.hinode_wavelengths). Pass these only to deliberately override it.
     p.add_argument("--wl-first", type=float, default=None)
     p.add_argument("--wl-step-mA", type=float, default=None)
     p.add_argument("--n-wl", type=int, default=N_WL_OBSERVED)
@@ -84,19 +82,8 @@ def main():
         region_label = h5.attrs.get("region_label", "whole")
         muram_step = h5.attrs.get("muram_step", None)
         add_gt_pressure = h5.attrs.get("add_gt_pressure", False)
-        # output_root is read directly when present (added alongside muram
-        # support) rather than climbing a fixed number of parents from
-        # predictions_h5 -- out_dir()'s depth now varies by source (muram
-        # inserts a muram/step-N segment, modest doesn't), so a fixed climb
-        # is no longer reliable. The climb stays only as a fallback for
-        # predictions.h5 files written before this attr existed.
-        output_root_attr = h5.attrs.get("output_root", None)
-
-    output_root = (
-        Path(str(output_root_attr))
-        if output_root_attr is not None
-        else args.predictions_h5.resolve().parent.parent.parent.parent
-    )
+        # The folder depth of predictions.h5 depends on the source, so the root is stored.
+        output_root = Path(str(h5.attrs["output_root"]))
 
     cfg = SynthesisConfig(
         source=str(source),

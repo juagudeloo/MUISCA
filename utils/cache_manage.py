@@ -37,7 +37,7 @@ import h5py
 import torch
 from torch.utils.data import Dataset
 
-from utils.muram_data import MuramStepDataset
+from utils.muram_data import STOKES_CHANNELS, MuramStepDataset
 from utils.normalizer import MhdNormalizer, StokesNormalizer
 
 
@@ -647,6 +647,7 @@ class MuramDataCache:
         stokes_normalizer: StokesNormalizer,
         mhd_normalizer: MhdNormalizer,
         verbose: bool = True,
+        channels=STOKES_CHANNELS,
     ) -> tuple[MuramStepDataset, dict[str, np.ndarray]]:
         """Read one step and wrap it in a :class:`MuramStepDataset` (normalizing it).
 
@@ -655,6 +656,7 @@ class MuramDataCache:
             stokes_normalizer: Fitted Stokes normalizer.
             mhd_normalizer: Fitted MHD normalizer.
             verbose: Print a message.
+            channels: The model's input channels, in order.
 
         Returns:
             ``(dataset, approx_data)``.
@@ -693,6 +695,7 @@ class MuramDataCache:
                 mhd_data=mhd_data,
                 stokes_normalizer=stokes_normalizer,
                 mhd_normalizer=mhd_normalizer,
+                channels=channels,
             )
             
             if verbose:
@@ -1150,6 +1153,3 @@ class ModestDataCache:
 
         return payload
 
-
-# Backward-compatible alias; prefer MuramDataCache in new code
-DataCache = MuramDataCache

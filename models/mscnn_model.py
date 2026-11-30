@@ -1,6 +1,6 @@
 """Multi-scale 1-D CNN (MSCNN) that maps Stokes profiles to atmospheric stratifications.
 
-The input is ``(batch, in_channels, n_wl)``: normalized Stokes parameters (I and V today)
+The input is ``(batch, in_channels, n_wl)``: normalized Stokes parameters (the configured channels)
 on the 112-point Hinode grid. Each scale ``s`` averages groups of ``s`` wavelength samples
 (:class:`CoarseGrain`), then the same convolution block (one Conv1d, ReLU and max-pool,
 shared by all scales) extracts features. The feature maps of all scales are concatenated

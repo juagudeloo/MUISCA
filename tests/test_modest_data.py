@@ -77,8 +77,7 @@ def test_wiener_deconvolution_undoes_a_known_blur_without_shifting():
 
 
 @pytest.mark.xfail(strict=True, reason="Known: the Wiener filter has gain 1 / (1 + noise_level) at zero "
-                   "frequency, so the deconvolved continuum is 1 % too dark with the default 0.01. The "
-                   "reframe plan stops using this path (native input, Phase 1d).")
+                   "frequency, so the deconvolved continuum is 1 % too dark with the default 0.01.")
 def test_wiener_deconvolution_preserves_the_mean():
     """Deconvolution must not change the mean intensity of a map (here a flat continuum of 1)."""
     out = ModestData._wiener_deconv(np.ones((16, 16)), _gaussian_psf(), 0.01)
@@ -168,7 +167,7 @@ def test_observed_stokes_channel_order_matches_spinor_fit():
 
 @needs_modest
 @pytest.mark.data
-@pytest.mark.xfail(strict=True, reason="Known, fixed in reframe Phase 1d: the default stokes_v_multiplier = -1 "
+@pytest.mark.xfail(strict=True, reason="Known bug: the default stokes_v_multiplier = -1 "
                    "flips Hinode V, whose raw sign already matches NICOLE's. The paper tables compensate with "
                    "--modest-pred-blos-invert-sign 1.")
 def test_loaded_v_gives_spinor_polarity():
@@ -191,7 +190,7 @@ def test_loaded_v_gives_spinor_polarity():
 
 # --- MODEST cache round trip ---------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="Known, fixed in reframe Phase 1d: ModestDataCache stores the SPINOR "
+@pytest.mark.xfail(strict=True, reason="Known bug: ModestDataCache stores the SPINOR "
                    "log tau keys as float32, so -0.8 comes back as -0.800000011920929 and lookups with the "
                    "literal -0.8 (e.g. plot_spinor_atmosphere's default) raise KeyError after a cache hit.")
 def test_modest_cache_keeps_spinor_node_keys(tmp_path):
@@ -207,10 +206,9 @@ def test_modest_cache_keeps_spinor_node_keys(tmp_path):
     assert sorted(back["spinor_atm"]["T"]) == [-2.0, -0.8, 0.0]
 
 
-# --- Targets for reframe Phase 1d: Q and U from MODEST ------------------------------------
+# --- Not implemented yet: Q and U from MODEST ---------------------------------------------
 
-IQUV_TARGET = ("Agreed in the reframe plan (Phase 1d): Stokes Q and U from MODEST become model inputs. "
-               "Today the loader and the transform keep only I and V.")
+IQUV_TARGET = "Not implemented: the MODEST loader and transform keep only I and V, not Q and U."
 
 
 @pytest.mark.xfail(strict=True, reason=IQUV_TARGET)
@@ -251,7 +249,7 @@ def test_loaded_q_and_u_follow_nicoles_convention():
 
 @needs_modest
 @pytest.mark.data
-@pytest.mark.xfail(strict=True, reason="Agreed in the reframe plan (Phase 1d): a 'native' input mode feeds the raw "
+@pytest.mark.xfail(strict=True, reason="Not implemented: a 'native' input mode feeds the raw "
                    "observed I, Q, U, V (0.32 arcsec, no deconvolution or smoothing) times one quiet-Sun factor.")
 def test_native_input_is_the_raw_cube_rescaled_to_the_quiet_sun():
     """In native mode the model input is the observed cube times ``qs_rescale_factor``, on the observed grid.

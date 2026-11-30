@@ -345,9 +345,7 @@ def approx_accuracy_table(step: int) -> str:
 
     Note:
         The approximations and the truth are read from ``.muram_cache/step_<step>.h5``
-        without checking its configuration hash, and ``APPROX_STEP`` is the old validation
-        step 130. Both are to be updated in reframe Phase 3 (hash check, step 150, five
-        models).
+        without checking its configuration hash.
 
     Args:
         step: MURaM step to evaluate on.

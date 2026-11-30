@@ -94,7 +94,7 @@ def test_torch_denormalization_inverts_the_normalizer(fitted_normalizer, param):
     np.testing.assert_allclose(out, atm[param].reshape(-1, N_TAU), rtol=1e-4, atol=1e-2)
 
 
-@pytest.mark.xfail(strict=True, reason="Known, fixed in reframe Phase 1: the 'centered' Vz transform does not "
+@pytest.mark.xfail(strict=True, reason="Known bug: the 'centered' Vz transform does not "
                    "subtract the mean but the denormalization adds it, so the Doppler term sees Vz + mean(tau).")
 def test_torch_denormalization_inverts_the_normalizer_for_vz(fitted_normalizer):
     """Same as for T and Bz, for Vz (km/s): the Doppler term must see the physical velocity."""
@@ -195,7 +195,7 @@ def test_physics_gate_closes_every_term(fitted_normalizer):
 
 
 def test_model_accepts_four_stokes_channels():
-    """The architecture already takes I, Q, U, V: ``in_channels=4`` gives the same output shape (Phase 1c)."""
+    """The architecture already takes I, Q, U, V: ``in_channels=4`` gives the same output shape."""
     model = PhysicsInformedMSCNN(scales=[1, 2, 3], in_channels=4, output_features=135)
     assert model(torch.zeros(3, 4, 112)).shape == (3, 135)
     assert next(model.msfm.conv_block.c1.parameters()).shape[1] == 4

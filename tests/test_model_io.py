@@ -115,7 +115,7 @@ def test_check_prof_on_binary_profiles(tmp_path):
     check_prof(str(path))
 
 
-# --- Target for reframe Phase 1a: transverse field in the training synthesis -------------
+# --- Transverse field in the training synthesis ------------------------------------------
 
 def test_binary_model_cube_writes_the_transverse_field(tmp_path):
     """Bx and By (G) written to the binary cube read back in NICOLE's transverse-field slots 9 and 10.

@@ -42,11 +42,7 @@ def main():
         region_label = h5.attrs.get("region_label", "whole")
         muram_step = h5.attrs.get("muram_step", None)
         add_gt_pressure = h5.attrs.get("add_gt_pressure", False)
-        # output_root: read directly when present (added alongside muram support).
-        # Previously this was never passed through at all, silently relying on
-        # SynthesisConfig's default matching whatever --output-root the caller
-        # actually used upstream -- reading the attr closes that latent gap too.
-        output_root_attr = h5.attrs.get("output_root", None)
+        output_root = Path(str(h5.attrs["output_root"]))
 
     cfg_kwargs = dict(
         source=str(source),
@@ -55,9 +51,8 @@ def main():
         region_label=str(region_label),
         muram_step=int(muram_step) if muram_step is not None else None,
         add_gt_pressure=bool(add_gt_pressure),
+        output_root=output_root,
     )
-    if output_root_attr is not None:
-        cfg_kwargs["output_root"] = Path(str(output_root_attr))
     cfg = SynthesisConfig(**cfg_kwargs)
     comp = SynthesisComparator(cfg)
     comp.load(args.predictions_h5, args.syntheses_h5)

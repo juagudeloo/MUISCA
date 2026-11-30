@@ -54,7 +54,7 @@ from utils.analysis import AnalysisModelPipeline
 from utils.cache_manage import ModestDataCache
 from utils.hinode_wavelengths import N_WL_OBSERVED, hinode_grid_first_and_step_mA
 from utils.modest_data import ModestData, transform_modest_stokes_profiles
-from utils.muram_data import MhdData, StokesData
+from utils.muram_data import MhdData, StokesData, stack_model_input
 import utils.model_prof_tools as model_prof_tools
 from utils.model_prof_tools import (
     check_prof,
@@ -131,8 +131,7 @@ class SynthesisConfig:
     """Settings of a synthesis run and the layout of its output folders.
 
     The NICOLE wavelength grid defaults to the Hinode grid read from the MODEST FITS
-    header (``utils.hinode_wavelengths``). It used to be hardcoded at 6300.796 A with
-    21.5 mA steps, 0.0776 A (3.7 km/s) off the observed axis.
+    header (``utils.hinode_wavelengths``).
 
     Output layout: ``output_root/experiment_root/modest/<model_type>/<region_label>/`` for
     MODEST and ``output_root/experiment_root/muram/step-<N>[-gt-pressure]/<model_type>/``
@@ -183,13 +182,9 @@ class SynthesisConfig:
     stokes_v_multiplier: float = -1.0
     prediction_input_mode: str = "upsampled"
 
-    # NICOLE wavelength grid (MODEST/Hinode SP Fe I 6301.5/6302.5 window).
-    # Left as None so they are derived from the MODEST FITS header in
-    # __post_init__ (utils.hinode_wavelengths) rather than hardcoded: these
-    # were 6300.796 / 21.5, which disagreed with the observed axis by 0.0776 A
-    # (~3.7 km/s) and made profiles synthesized from MUISCA predictions
-    # spectrally misaligned with the observations they were compared against.
-    # Set explicitly only to override.
+    # NICOLE wavelength grid (MODEST/Hinode SP Fe I 6301.5/6302.5 window). None derives
+    # it from the MODEST FITS header in __post_init__ (utils.hinode_wavelengths), so the
+    # synthesized profiles share the observed axis. Set explicitly only to override.
     wl_first: Optional[float] = None
     wl_step_mA: Optional[float] = None
     n_wl: int = N_WL_OBSERVED
@@ -381,9 +376,7 @@ class PredictionExporter:
 
         pred_nx, pred_ny = prediction_stokes["I"].shape[:2]
         norm_stokes = stokes_normalizer.transform(prediction_stokes)
-        I_flat = norm_stokes["I"].reshape(pred_nx * pred_ny, -1)
-        V_flat = norm_stokes["V"].reshape(pred_nx * pred_ny, -1)
-        stokes_input = np.stack([I_flat, V_flat], axis=1).astype(np.float32)
+        stokes_input = stack_model_input(norm_stokes, model.stokes_channels)
 
         # Inference
         pred_mhd = pipeline.predict_and_denormalize(
@@ -452,14 +445,11 @@ class PredictionExporter:
         """MURaM profiles of ``cfg.muram_step`` prepared as at training time, and optionally the gas pressure.
 
         Note:
-            This reads the legacy ``stokes_<step>.npy`` cube (continuum normalization of the
-            old pipeline, Rosseland tau for the pressure) regardless of the checkpoint's data
-            source. For models trained on ``nicole_tau500`` the MURaM input therefore differs
-            from the training profiles (e.g. continuum 0.91 instead of 0.97 at one pixel of
-            step 198). Fixed in the reframe plan, Phase 1d. Until then it refuses models
-            trained with the spatial PSF (``NotImplementedError``), and runs older than Phase
-            1b are refused by ``build_runtime_training_config``, so it only serves runs
-            trained with ``--spatial-psf 0``.
+            This reads the ``stokes_<step>.npy`` cube of the ``muram_legacy`` source
+            (Rosseland tau for the pressure) whatever the checkpoint's data source, so for
+            ``nicole_tau500`` models the input differs from the training profiles (e.g.
+            continuum 0.91 instead of 0.97 at one pixel of step 198). Models trained with
+            the spatial PSF are refused (``NotImplementedError``).
 
         Returns ``(prediction_stokes, wavelength, gt_pressure)``.
         """
@@ -469,11 +459,10 @@ class PredictionExporter:
         train_cfg = pipeline.build_runtime_training_config(model_cfg)
         if train_cfg.spatial_psf:
             # This path does not apply the spatial PSF, so a PSF-trained model would get
-            # profiles with MURaM's full granulation contrast. Phase 1d moves it onto
-            # load_source_arrays + degrade_training_stokes.
+            # profiles with MURaM's full granulation contrast.
             raise NotImplementedError(
-                "The MURaM bridge does not degrade the profiles with the spatial PSF yet (reframe "
-                "Phase 1d); it only serves models trained without it."
+                "The MURaM bridge does not degrade the profiles with the spatial PSF; it only "
+                "serves models trained without it."
             )
         data_path = Path(train_cfg.data_path)
 

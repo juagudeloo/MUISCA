@@ -84,7 +84,7 @@ class MhdNormalizer:
 
         Args:
             n_tau: Number of optical depth nodes. The current grid has 45 (log tau from
-                -3.0 to 1.4 in steps of 0.1). The default of 21 is the legacy grid.
+                -3.0 to 1.4 in steps of 0.1).
             epsilon: Small constant added to every std to avoid division by zero.
             raw_values_dir: Directory where a temporary folder holds the raw ``|Bz|``
                 values, one binary file per node, so the percentiles can be computed in
@@ -643,9 +643,6 @@ class MhdNormalizer:
     def load(self, filepath: str):
         """Load statistics written by ``save`` (asinh versions 3.0 and 3.1 only).
 
-        Also sets the legacy attribute aliases (``bz_B0_tr_per_tau``, ``bz_B0_w``,
-        ``bz_B1_w``, ``bz_delta``) that older code paths still read.
-
         Args:
             filepath: Path to the JSON file.
 
@@ -654,8 +651,8 @@ class MhdNormalizer:
 
         Raises:
             FileNotFoundError: If the file does not exist.
-            ValueError: If the file uses the old sign-log Bz transform (versions 1.0 or
-                2.0) or an unknown version.
+            ValueError: If the file uses the sign-log Bz transform (versions 1.0 or 2.0) or
+                an unknown version.
 
         Examples:
             >>> norm = MhdNormalizer().load(
@@ -693,25 +690,20 @@ class MhdNormalizer:
         self.velocity_target = save_dict.get('velocity_target', None)
         self.bz_hist_bins = int(save_dict.get('bz_hist_bins', self.bz_hist_bins))
         
-        # Load asinh transform parameters (new + legacy key names)
-        B0_transform_values = save_dict.get('B0_transform_per_tau', save_dict.get('bz_B0_tr_per_tau'))
+        # asinh transform parameters
+        B0_transform_values = save_dict.get('B0_transform_per_tau')
         if B0_transform_values is not None:
             self.B0_transform_per_tau = np.asarray(B0_transform_values, dtype=np.float32)
         
-        # Load tail-loss parameters (new + legacy key names)
-        B0_weight_start = save_dict.get('B0_weight_start', save_dict.get('bz_B0_w'))
-        B1_weight_saturation = save_dict.get('B1_weight_saturation', save_dict.get('bz_B1_w'))
-        huber_delta = save_dict.get('huber_delta', save_dict.get('bz_delta'))
+        # tail-loss parameters
+        B0_weight_start = save_dict.get('B0_weight_start')
+        B1_weight_saturation = save_dict.get('B1_weight_saturation')
+        huber_delta = save_dict.get('huber_delta')
         if B0_weight_start is not None and B1_weight_saturation is not None and huber_delta is not None:
             self.B0_weight_start = float(B0_weight_start)
             self.B1_weight_saturation = float(B1_weight_saturation)
             self.huber_delta = float(huber_delta)
 
-        # Backward aliases for in-memory compatibility with older code paths
-        self.bz_B0_tr_per_tau = self.B0_transform_per_tau
-        self.bz_B0_w = self.B0_weight_start
-        self.bz_B1_w = self.B1_weight_saturation
-        self.bz_delta = self.huber_delta
         
         print(f"Per-τ normalization statistics (asinh) loaded from {filepath}")
         print(f"Optical depth levels: {self.n_tau}")
@@ -776,7 +768,7 @@ class MhdNormalizer:
 
         Raises:
             FileNotFoundError: If the file does not exist.
-            ValueError: If the state uses the old sign-log transform or an unknown version.
+            ValueError: If the state uses the sign-log transform or an unknown version.
 
         Examples:
             >>> norm = MhdNormalizer(n_tau=45).load_state(".normalization_state/mhd_state.json")  # doctest: +SKIP
@@ -828,16 +820,24 @@ class MhdNormalizer:
         
         return self
 
+# Stokes parameters the normalizer knows, in the order of the model input.
+STOKES_KEYS = ("I", "Q", "U", "V")
+# Polarization parameters: their mean is a physical zero, so they are only divided by their std.
+POLARIZATION_KEYS = ("Q", "U", "V")
+
+
 class StokesNormalizer:
-    """Global z-score normalization of the Stokes inputs, with one mean/std per parameter.
+    """Global normalization of the Stokes inputs, with one mean/std per parameter.
 
     The statistics run over every pixel and every wavelength of the normalization steps,
     so the shape of each profile and the relative amplitude between pixels are preserved.
-    Only the overall scale changes: Stokes I (~1) and V (~1e-3) end up with comparable
-    magnitudes in the network input.
+    Only the overall scale changes: Stokes I (~1) and Q, U, V (~1e-3) end up with
+    comparable magnitudes in the network input.
 
-    The transform is ``(S - mean_S) / (std_S + epsilon)`` for every key, including V,
-    whose mean is ~1e-6 (in units of the HSRA continuum).
+    I is a z-score, ``(I - mean_I) / (std_I + epsilon)``. Q, U and V are divided by their
+    std without subtracting their mean (``S / (std_S + epsilon)``): their mean (~1e-6 of
+    the HSRA continuum) is a physical zero, not an offset. Any subset of I, Q, U, V can be
+    accumulated; the statistics hold the parameters that were given.
 
     Examples:
         >>> import numpy as np
@@ -849,27 +849,28 @@ class StokesNormalizer:
     """
 
     def __init__(self):
-        """Create empty Welford accumulators for I and V."""
-        self.stats = {
-            'I': {'n': 0, 'mean': 0.0, 'M2': 0.0},
-            'V': {'n': 0, 'mean': 0.0, 'M2': 0.0}
-        }
+        """Create empty Welford accumulators (one per Stokes parameter, added on first update)."""
+        self.stats = {}
         self.finalized = False
         self.final_stats = None
         # Degradation of the profiles the statistics were computed on (the PSF settings of
-        # TrainingConfig), or None for files written before Phase 1b (no PSF).
+        # TrainingConfig), or None if the file has no record.
         self.degradation = None
 
     def update(self, stokes_dict):
-        """Add one simulation step to the running mean/M2 of I and V.
+        """Add one simulation step to the running mean/M2 of every Stokes parameter given.
+
+        Each step is merged in one vectorized pass (Chan et al.'s pairwise update of the
+        Welford accumulators, float64), which equals the element-by-element update.
 
         Args:
-            stokes_dict: Dict with ``'I'`` and ``'V'`` arrays of any shape, usually
-                ``(nx, ny, n_wl)``, continuum-normalized (dimensionless). Other keys are
-                ignored.
+            stokes_dict: Dict with any of ``'I'``, ``'Q'``, ``'U'``, ``'V'`` (arrays of any
+                shape, usually ``(nx, ny, n_wl)``, continuum-normalized, dimensionless).
+                Other keys are ignored.
 
         Raises:
             RuntimeError: If already finalized.
+            ValueError: If the dict has none of I, Q, U, V.
 
         Examples:
             >>> import numpy as np
@@ -880,23 +881,31 @@ class StokesNormalizer:
         """
         if self.finalized:
             raise RuntimeError("Cannot update finalized normalizer.")
-        
-        for key in ['I', 'V']:
-            data = stokes_dict[key].flatten()
-            
-            for x in data:
-                self.stats[key]['n'] += 1
-                delta = x - self.stats[key]['mean']
-                self.stats[key]['mean'] += delta / self.stats[key]['n']
-                delta2 = x - self.stats[key]['mean']
-                self.stats[key]['M2'] += delta * delta2
-    
+        keys = [k for k in STOKES_KEYS if k in stokes_dict]
+        if not keys:
+            raise ValueError("The Stokes dict has none of I, Q, U, V.")
+        for key in keys:
+            value = stokes_dict[key]
+            data = np.asarray(value.value if hasattr(value, "value") else value, dtype=np.float64).ravel()
+            n_b = int(data.size)
+            if n_b == 0:
+                continue
+            mean_b = float(data.mean())
+            m2_b = float(((data - mean_b) ** 2).sum())
+            acc = self.stats.setdefault(key, {'n': 0, 'mean': 0.0, 'M2': 0.0})
+            n_a = int(acc['n'])
+            n = n_a + n_b
+            delta = mean_b - acc['mean']
+            acc['mean'] = float(acc['mean'] + delta * n_b / n)
+            acc['M2'] = float(acc['M2'] + m2_b + delta * delta * n_a * n_b / n)
+            acc['n'] = n
+
     def finalize(self):
-        """Compute the final mean and population std (``sqrt(M2 / n)``) of I and V.
+        """Compute the final mean and population std (``sqrt(M2 / n)``) of each parameter.
 
         Returns:
-            ``{'I': {'mean', 'std', 'n_samples'}, 'V': {...}}``. A second call returns the
-            same dict.
+            ``{key: {'mean', 'std', 'n_samples'}}`` for every accumulated parameter, in
+            I, Q, U, V order. A second call returns the same dict.
 
         Examples:
             >>> import numpy as np
@@ -907,17 +916,17 @@ class StokesNormalizer:
         """
         if self.finalized:
             return self.final_stats
-        
+
         self.final_stats = {}
-        for key in ['I', 'V']:
+        for key in [k for k in STOKES_KEYS if k in self.stats]:
             n = self.stats[key]['n']
             mean = self.stats[key]['mean']
             std = np.sqrt(self.stats[key]['M2'] / n)
             self.final_stats[key] = {'mean': float(mean), 'std': float(std), 'n_samples': int(n)}
-        
+
         self.finalized = True
         return self.final_stats
-    
+
     def save(self, filepath, degradation: Optional[dict] = None):
         """Write ``final_stats`` to JSON, finalizing first if needed, and print a summary.
 
@@ -933,10 +942,10 @@ class StokesNormalizer:
         if not self.finalized:
             print("Warning: Normalizer not finalized. Finalizing...")
             self.finalize()
-        
+
         filepath = Path(filepath)
         filepath.parent.mkdir(parents=True, exist_ok=True)
-        
+
         payload = dict(self.final_stats)
         if degradation is not None:
             payload["_degradation"] = degradation
@@ -945,10 +954,9 @@ class StokesNormalizer:
             json.dump(payload, f, indent=2)
 
         print(f"Stokes normalization statistics saved to {filepath}")
-        for key in ['I', 'V']:
-            stats = self.final_stats[key]
-            print(f"  {key}: mean={stats['mean']:8.4f}, std={stats['std']:7.4f}, n={stats['n_samples']:,}")
-    
+        for key, stats in self.final_stats.items():
+            print(f"  {key}: mean={stats['mean']:10.3e}, std={stats['std']:9.3e}, n={stats['n_samples']:,}")
+
     def load(self, filepath):
         """Load ``final_stats`` written by ``save`` and mark the normalizer finalized.
 
@@ -968,7 +976,7 @@ class StokesNormalizer:
         filepath = Path(filepath)
         if not filepath.exists():
             raise FileNotFoundError(f"Not found: {filepath}")
-        
+
         with open(filepath, 'r') as f:
             self.final_stats = json.load(f)
         self.degradation = self.final_stats.pop("_degradation", None)
@@ -976,17 +984,17 @@ class StokesNormalizer:
         self.finalized = True
         print(f"Stokes normalization statistics loaded from {filepath}")
         return self
-    
-    def transform(self, stokes_dict: dict, epsilon: float = 1e-8) -> dict:
-        """Apply ``(S - mean) / (std + epsilon)`` to I and V.
+
+    def denormalize(self, key: str, values):
+        """Undo :meth:`transform` for one parameter: ``values * std`` (+ ``mean`` for I).
 
         Args:
-            stokes_dict: Dict with ``'I'`` and ``'V'`` arrays (or Quantities) of any shape.
-                Other keys are ignored and are **not** returned.
-            epsilon: Added to the std to avoid division by zero.
+            key: ``'I'``, ``'Q'``, ``'U'`` or ``'V'``.
+            values: Normalized values (any shape).
 
         Returns:
-            Dict with the normalized ``'I'`` and ``'V'``, same shapes as the input.
+            The values in continuum units. ``epsilon`` is not added back (relative error
+            ~1e-8 / std).
 
         Raises:
             RuntimeError: If not finalized or loaded.
@@ -996,33 +1004,63 @@ class StokesNormalizer:
             >>> norm = StokesNormalizer()
             >>> norm.update({"I": np.array([1.0, 3.0]), "V": np.array([-1.0, 1.0])})
             >>> _ = norm.finalize()
-            >>> norm.transform({"I": np.array([3.0]), "V": np.array([0.0])})["I"].round(6).tolist()
-            [1.0]
+            >>> float(norm.denormalize("I", np.array(1.0))), float(norm.denormalize("V", np.array(1.0)))
+            (3.0, 1.0)
+        """
+        if not self.finalized:
+            raise RuntimeError("Normalizer not finalized.")
+        stats = self.final_stats[key]
+        offset = 0.0 if key in POLARIZATION_KEYS else stats['mean']
+        return np.asarray(values) * stats['std'] + offset
+
+    def transform(self, stokes_dict: dict, epsilon: float = 1e-8) -> dict:
+        """Normalize every Stokes parameter that has statistics: I as a z-score, Q, U, V by their std.
+
+        Args:
+            stokes_dict: Dict with any of ``'I'``, ``'Q'``, ``'U'``, ``'V'`` (arrays or
+                Quantities of any shape). Other keys, and parameters without statistics,
+                are ignored and are **not** returned.
+            epsilon: Added to the std to avoid division by zero.
+
+        Returns:
+            Dict with the normalized parameters, same shapes as the input.
+
+        Raises:
+            RuntimeError: If not finalized or loaded.
+
+        Examples:
+            >>> import numpy as np
+            >>> norm = StokesNormalizer()
+            >>> norm.update({"I": np.array([1.0, 3.0]), "V": np.array([-1.0, 1.0])})
+            >>> _ = norm.finalize()
+            >>> norm.transform({"I": np.array([3.0]), "V": np.array([0.5])})["V"].round(6).tolist()
+            [0.5]
         """
         if not self.finalized:
             raise RuntimeError("Normalizer not finalized. Call finalize() first.")
-        
+
         normalized = {}
-        
-        for key in ['I', 'V']:
+        for key in STOKES_KEYS:
+            if key not in stokes_dict or key not in self.final_stats:
+                continue
             data = stokes_dict[key].value if hasattr(stokes_dict[key], 'value') else stokes_dict[key]
-            mean = self.final_stats[key]['mean']
             std = self.final_stats[key]['std']
-            normalized[key] = (data - mean) / (std + epsilon)
-        
+            offset = 0.0 if key in POLARIZATION_KEYS else self.final_stats[key]['mean']
+            normalized[key] = (data - offset) / (std + epsilon)
+
         return normalized
-    
-    def inverse_transform(self, predictions: np.ndarray, param_order: list = ['I', 'V']) -> dict:
+
+    def inverse_transform(self, predictions: np.ndarray, param_order: Optional[list] = None) -> dict:
         """Undo ``transform`` for flattened profiles stacked side by side.
 
         Args:
             predictions: Array of shape ``(n_samples, n_params * n_wl)``, with the blocks
                 in ``param_order``.
-            param_order: Key of each block, in order.
+            param_order: Key of each block, in order. Defaults to the parameters with
+                statistics, in I, Q, U, V order.
 
         Returns:
-            Dict ``{key: (n_samples, n_wl)}`` as ``block * std + mean``. ``epsilon`` is not
-            added back, so the relative error is ~1e-8 / std.
+            Dict ``{key: (n_samples, n_wl)}`` (see :meth:`denormalize`).
 
         Raises:
             RuntimeError: If not finalized or loaded.
@@ -1038,23 +1076,16 @@ class StokesNormalizer:
         """
         if not self.finalized:
             raise RuntimeError("Normalizer not finalized.")
-        
+
+        if param_order is None:
+            param_order = [k for k in STOKES_KEYS if k in self.final_stats]
         n_params = len(param_order)
         n_features_per_param = predictions.shape[1] // n_params
-        
-        denormalized = {}
-        
-        for i, key in enumerate(param_order):
-            start_idx = i * n_features_per_param
-            end_idx = (i + 1) * n_features_per_param
-            pred_param = predictions[:, start_idx:end_idx]
-            
-            mean = self.final_stats[key]['mean']
-            std = self.final_stats[key]['std']
-            denormalized[key] = pred_param * std + mean
-        
-        return denormalized
-    
+        return {
+            key: self.denormalize(key, predictions[:, i * n_features_per_param:(i + 1) * n_features_per_param])
+            for i, key in enumerate(param_order)
+        }
+
     def save_state(self, filepath: str):
         """Save the running accumulators (version ``'1.0_stokes'``) so a stats run can resume.
 
@@ -1083,8 +1114,8 @@ class StokesNormalizer:
             json.dump(save_dict, f, indent=2)
         
         print(f"Stokes normalizer state saved to {filepath}")
-        print(f"Progress: I processed {self.stats['I']['n']:,} samples")
-        print(f"          V processed {self.stats['V']['n']:,} samples")
+        for key, acc in self.stats.items():
+            print(f"Progress: {key} processed {acc['n']:,} samples")
     
     def load_state(self, filepath: str):
         """Restore accumulators written by ``save_state``.
@@ -1112,7 +1143,7 @@ class StokesNormalizer:
         self.finalized = save_dict.get('finalized', False)
         
         print(f"Stokes normalizer state loaded from {filepath}")
-        print(f"Progress: I processed {self.stats['I']['n']:,} samples")
-        print(f"          V processed {self.stats['V']['n']:,} samples")
+        for key, acc in self.stats.items():
+            print(f"Progress: {key} processed {acc['n']:,} samples")
         
         return self

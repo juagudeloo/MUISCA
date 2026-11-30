@@ -5,7 +5,6 @@ continuum-normalized), the SPINOR inversion (atmosphere at log tau = -2.0, -0.8,
 the fitted profiles) and the continuum map, and prepares the model input. The current
 preparation (``load_all``) upsamples to 0.16 arcsec, Wiener-deconvolves with the Hinode
 PSF, smooths 3 points along wavelength and optionally block-averages back to 0.32 arcsec.
-The reframe plan replaces that with the raw observed cube ("native" mode, Phase 1d).
 
 Arrays are ``(ny, nx, n_wl)`` for Stokes cubes and ``(ny, nx)`` for maps: rows are the
 scan's y, columns its x. SPINOR velocities are positive for a redshift and B_LOS is
@@ -198,10 +197,9 @@ class ModestData:
 		    modest_dir: Folder of the MODEST scan (FITS files).
 		    psf_path: Hinode PSF sampled at 0.16 arcsec (61 x 61), used by the deconvolution.
 		    circular_polarization_threshold: Default threshold of mean |V| / I for the mask.
-		    stokes_v_multiplier: Factor applied to observed and inverted V on loading.
-		        The default -1 was introduced for the legacy MURaM Stokes. Raw Hinode V
-		        already follows NICOLE's convention (verified with the WFA against SPINOR's
-		        B_LOS), so the reframe plan sets it to +1 (Phase 1d).
+		    stokes_v_multiplier: Factor applied to observed and inverted V on loading. Raw
+		        Hinode V follows NICOLE's convention (verified with the WFA against SPINOR's
+		        B_LOS), so the default -1 flips it (strict xfail in ``tests/test_modest_data.py``).
 
 		Raises:
 		    ValueError: If ``stokes_v_multiplier`` is zero or not finite.
@@ -258,7 +256,7 @@ class ModestData:
 		"""Read the observed Stokes cube and keep I and V.
 
 		The file is ``(ny, nx, 4, 112)`` with the Stokes parameters in the order I, V, Q, U
-		(verified against SPINOR's azimuth). Q and U are not kept yet (reframe Phase 1d).
+		(verified against SPINOR's azimuth). Q and U are not kept.
 		V is multiplied by ``stokes_v_multiplier``.
 
 		Args:
@@ -331,18 +329,10 @@ class ModestData:
 		return psf
 
 	def compute_wavelength_arrays(self) -> Tuple[u.Quantity, u.Quantity]:
-		# Axis comes from the MODEST FITS header via utils.hinode_wavelengths, the
-		# single source of truth shared with the training/synthesis side. There is
-		# no fallback on purpose: the hardcoded fallback that used to live here
-		# (CRVAL1=6302.0/CDELT1=0.0215/CRPIX1=57) drifted 0.0776 A from the real
-		# header, injecting a spurious ~3.7 km/s blueshift into every model
-		# trained against it.
 		"""Set the observed (112-point) and inverted-profile (250-point) wavelength axes.
 
 		Both come from the MODEST FITS header through :mod:`utils.hinode_wavelengths`, the
-		single source of truth shared with the training side. There is no fallback on purpose:
-		the hardcoded axis that used to live here drifted 0.0776 A from the header, a spurious
-		3.7 km/s blueshift for every model trained against it.
+		single source of truth shared with the training side. There is no fallback on purpose.
 
 		Returns:
 		    ``(wl, wl_inv)`` as Quantities in Angstrom, also stored on the instance.
@@ -387,8 +377,7 @@ class ModestData:
 		    The mean rescaling is well conditioned for I but not for V, whose map mean is
 		    close to zero. On a 128 x 128 crop the V amplitude per wavelength comes out
 		    between 0.72 and 0.99 of the original (0.985 to 0.99 at the lobes). The noise is
-		    unseeded unless ``seed`` is given, and ``load_all`` caches one realization. The
-		    reframe plan stops using this path (native input, Phase 1d).
+		    unseeded unless ``seed`` is given, and ``load_all`` caches one realization.
 
 		Args:
 		    upsampling_factor: Integer factor (2 gives 0.16 arcsec pixels).

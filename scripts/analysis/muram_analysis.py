@@ -137,6 +137,7 @@ def main(args):
             pred_den=pred_den,
             gt_den=gt_den,
             stokes_input=dataset.stokes_input,
+            channels=dataset.channels,
             wavelengths=hinode_wl,
         )
 

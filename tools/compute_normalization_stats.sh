@@ -62,8 +62,8 @@ RESUME_FROM=""
 # Optical depth grid: leave USE_EXPLICIT_LOGTAU=false and LOGTAU_MIN/MAX
 # empty to use compute_normalization_stats.py's own default, which matches
 # the tau500 generation grid (45 levels, -3.0 to 1.4) for nicole_tau500.
-# If DATA_SOURCE=muram_legacy, set these explicitly (e.g. -2.0/0.0/0.1) --
-# the default no longer matches the legacy grid.
+# If DATA_SOURCE=muram_legacy, set these explicitly (e.g. -2.0/0.0/0.1):
+# the default does not match its grid.
 USE_EXPLICIT_LOGTAU=false
 LOGTAU_VALUES=()
 LOGTAU_MIN=""

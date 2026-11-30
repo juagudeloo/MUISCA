@@ -53,7 +53,8 @@ from mlflow.types import Schema, TensorSpec
 
 from utils.hinode_wavelengths import N_WL_OBSERVED
 from utils.mlflow_utils import default_tracking_uri, finite_metrics, flatten_params
-from scripts.base_training import check_normalization_matches_run, require_degradation_settings, set_global_seed
+from scripts.base_training import (build_model, check_normalization_matches_run, require_run_settings,
+                                   set_global_seed, validate_stokes_channels)
 from scripts.experiments.ablation_study import compute_tau_averaged_metrics
 
 
@@ -274,9 +275,10 @@ def load_and_adapt_config(
             except Exception:
                 pass
 
-    # Without its PSF and noise settings the base run would be fine-tuned on today's defaults.
+    # Without its PSF, noise and channel settings the base run would be fine-tuned on the defaults.
     restored = set(applied) | {k for k in saved_config if hasattr(config, k)}
-    require_degradation_settings(restored, f"The base run of {checkpoint_path}")
+    require_run_settings(restored, f"The base run of {checkpoint_path}")
+    config.stokes_channels = validate_stokes_channels(config.stokes_channels)   # set as a JSON list
 
     # ENFORCE Bz balancing (mandatory for fine-tuning, per magnetic_field_balancing_and_finetuning.md)
     # Override any base-training settings to ensure fine-tuning uses balanced data.
@@ -442,26 +444,7 @@ def run_fine_tune_single_variation(
     }))
 
     # Instantiate model
-    n_logtau = config.get_n_logtau()
-    model = PhysicsInformedMSCNN(
-        scales=config.scales,
-        in_channels=config.in_channels,
-        c1_filters=config.c1_filters,
-        c2_filters=config.c2_filters,
-        kernel_size=config.kernel_size,
-        pool_size=config.pool_size,
-        n_linear_layers=config.n_linear_layers,
-        output_features=3 * n_logtau,
-        lambda_wfa=config.lambda_wfa,
-        lambda_doppler=config.lambda_doppler,
-        lambda_temp=config.lambda_temp,
-        blos_physics_mode=config.blos_physics_mode,
-        blos_target_logtau=config.blos_target_logtau,
-        vlos_physics_mode=config.vlos_physics_mode,
-        vlos_target_logtau=config.vlos_target_logtau,
-        temp_physics_mode=config.temp_physics_mode,
-        temp_target_logtau=config.temp_target_logtau,
-    ).to(config.device)
+    model = build_model(config).to(config.device)
     
     # Load checkpoint weight state
     if 'model_state_dict' in checkpoint_data:
@@ -544,8 +527,6 @@ def run_fine_tune_single_variation(
     )
     balanced_mode = choose_balanced_cache_runtime_mode(config, balanced_report["estimated_preload_bytes"])
     preloaded = preload_balanced_steps_from_cache(train_steps, balanced_cache, sig_hash) if balanced_mode == "preload" else None
-    # build_or_refresh_balanced_cache reports 'total_disk_bytes'; the old key name here
-    # ('total_cache_bytes') never existed and raised KeyError on every run.
     print(
         f"✓ Balanced cache ready: strategy={balanced_mode}, "
         f"{balanced_report.get('total_disk_bytes', 0)/1e9:.2f} GB, "
