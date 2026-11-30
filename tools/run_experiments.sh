@@ -32,9 +32,6 @@ cd "${MUISCA_ROOT}" || exit 1
 # EXPERIMENT CONFIGURATION
 # ==============================================================================
 
-# Data source: 'nicole_tau500' (current default/method) or 'muram_legacy'
-DATA_SOURCE="nicole_tau500"
-
 # Data range
 MIN_STEP=110
 MAX_STEP=130
@@ -52,10 +49,7 @@ LAMBDA_WFA_VALUES=(10)
 LAMBDA_DOPPLER_VALUES=(5e-1)
 LAMBDA_TEMP_VALUES=(2)
 
-# Logtau values to map. Leave empty to use ablation_study.py's own default,
-# which matches the tau500 generation grid (45 levels, -3.0 to 1.4) for
-# nicole_tau500. If DATA_SOURCE=muram_legacy, set this explicitly instead
-# (e.g. NICOLE's HSRA grid: LOGTAU_VALUES=($(seq -f "%.6f" -8.0 0.1 1.4))).
+# Logtau values to map. Leave empty to use the training grid (45 levels, -3.0 to 1.4).
 LOGTAU_VALUES=()
 
 # Physics modes
@@ -76,20 +70,11 @@ WFA_GATE_PATIENCE=5             # Used when WFA_GATE_MODE='plateau'
 WFA_GATE_MIN_DELTA=5e-4         # Used when WFA_GATE_MODE='plateau'
 WFA_GATE_WARMUP_EPOCHS=0
 
-# Stokes continuum normalization mode (muram_legacy only -- ignored for
-# nicole_tau500, which is already continuum-normalized by NICOLE)
-STOKES_IC_MODE='fixed_global'   # 'per_step' or 'fixed_global'
-
-# Scalar multiplier applied after continuum normalization
-STOKES_MULT_FACTOR=1
-
-# Shared cache. Leave empty to use ablation_study.py's own data-source-aware
-# default (.muram_cache_nicole_tau500 for nicole_tau500, .muram_cache for
-# muram_legacy) -- only set to force a specific directory.
+# Shared cache. Leave empty to use ablation_study.py's default (.muram_cache).
 CACHE_DIR=""
 
 # Balanced post-bz cache (final balanced tensors reused across epochs).
-# Leave empty for the data-source-aware default (see CACHE_DIR above).
+# Leave empty for the default (.muram_balanced_cache).
 BALANCED_CACHE_DIR=""
 ENABLE_BALANCED_CACHE=1
 BALANCED_CACHE_STRATEGY='auto'   # auto, preload, or disk
@@ -101,9 +86,6 @@ CLEAR_BALANCED_CACHE=0
 ENABLE_MODEST_EPOCH_PLOTS=1
 MODEST_CACHE_DIR="/scratchsan/observatorio/juagudeloo/MUISCA/.modest_cache"
 MODEST_CROP_BOUNDS=(0 100 400 600)   # default plage crop from scripts/analysis/modest_analysis.py
-# MODEST pred input mode for per-epoch diagnostics:
-# 1 = downsampled (pixel-by-pixel), 0 = upsampled
-MODEST_DOWNSAMPLE_PREDICTION_INPUT=1
 
 # Experiments to run
 # Options: all, all_physics_terms, wfa_only, doppler_only, black_body_only, no_physics
@@ -150,7 +132,6 @@ TRAINING_HIST_MAX_SAMPLES=400000
 # ==============================================================================
 
 python3 "${MUISCA_ROOT}/scripts/experiments/ablation_study.py" \
-    --data-source "${DATA_SOURCE}" \
     --n_epochs "${N_EPOCHS}" \
     --min_step "${MIN_STEP}" \
     --max_step "${MAX_STEP}" \
@@ -161,8 +142,6 @@ python3 "${MUISCA_ROOT}/scripts/experiments/ablation_study.py" \
     --output_dir '/scratchsan/observatorio/juagudeloo/MUISCA/output/experiments' \
     --learning_rate "${LEARNING_RATE}" \
     --c1-filters "${C1_FILTERS}" \
-    --stokes_ic_mode "${STOKES_IC_MODE}" \
-    --stokes-mult-factor "${STOKES_MULT_FACTOR}" \
     $( [[ -n "${CACHE_DIR}" ]] && echo "--cache-dir ${CACHE_DIR}" ) \
     $( [[ "${ENABLE_BALANCED_CACHE}" == "1" ]] && echo "--balanced-cache" ) \
     $( [[ -n "${BALANCED_CACHE_DIR}" ]] && echo "--balanced-cache-dir ${BALANCED_CACHE_DIR}" ) \
@@ -197,7 +176,6 @@ python3 "${MUISCA_ROOT}/scripts/experiments/ablation_study.py" \
     --experiments ${EXPERIMENTS} \
     --modest-cache-dir "${MODEST_CACHE_DIR}" \
     --modest-crop-bounds "${MODEST_CROP_BOUNDS[@]}" \
-    $( [[ "${MODEST_DOWNSAMPLE_PREDICTION_INPUT}" == "1" ]] && echo "--modest-downsample-prediction-input" || echo "--modest-upsample-prediction-input" ) \
     $( [[ "${ENABLE_MODEST_EPOCH_PLOTS}" == "1" ]] && echo "--modest-epoch-plots" ) \
     $( [[ "${ENABLE_TRAINING_DATA_HISTOGRAMS}" == "1" ]] || echo "--no-training-data-histograms" ) \
     $( [[ "${APPLY_BZ_BIN_BALANCE}" == "1" ]] && echo "--apply-bz-bin-balance" || echo "--no-bz-bin-balance" ) \

@@ -84,22 +84,6 @@ def test_monotonic_in_intensity():
     assert np.all(np.diff(t) > 0)
 
 
-def test_rejects_non_hsra_normalized_profiles():
-    """Profiles not normalized to the HSRA continuum raise ValueError.
-
-    A brightness temperature needs an absolute intensity, so profiles normalized to their
-    own scene mean must be refused instead of giving a wrong temperature silently.
-    """
-    inv = ApproxInversions(
-        stokes={"I": np.ones((1, 1, WL.size))},
-        wavelength=WL,
-        central_wavelength=6301.5 * u.Angstrom,
-        lande_factor=1.67,
-    )
-    with pytest.raises(ValueError):
-        inv.compute_temperature_blackbody(hsra_normalized=False)
-
-
 def test_sanity_against_muram_step_110():
     """On MURaM step 110, the median of T_BB - T_sim at log tau = -0.2 is within 100 K.
 
@@ -111,11 +95,9 @@ def test_sanity_against_muram_step_110():
     from scripts.base_training import TrainingConfig, load_source_arrays
 
     config = TrainingConfig()
-    if config.data_source != "nicole_tau500":
-        pytest.skip("sanity check is defined for the nicole_tau500 data source")
     result = load_source_arrays(step=110, config=config, ignore_missing_files=True)
     if result is None:
-        pytest.skip("step 110 nicole_tau500 files not available")
+        pytest.skip("step 110 files not available")
     stokes, mhd = result
 
     # 1-in-4 spatial subsample keeps the LSF + cubic resampling fast

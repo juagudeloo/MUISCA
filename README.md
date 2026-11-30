@@ -14,7 +14,7 @@ A physics-informed deep learning framework for atmospheric inversion of solar sp
 - [Getting Started](#getting-started) — the `tools/` workflow, in order
 - [Training Pipeline](#training-pipeline) — synthesis → training → fine-tuning
 - [Notebooks](#notebooks)
-- [Configuration](#configuration) — including [Data Sources](#data-sources) and the spectral axis
+- [Configuration](#configuration) — data and the spectral axis
 - [Outputs](#outputs) — metrics CSVs and range of applicability
 
 ---
@@ -32,11 +32,8 @@ The model combines:
 3. **Multi-scale architecture** for capturing features at different spatial scales
 
 Training data is synthesized by running **NICOLE** forward on MURaM atmospheres remapped onto
-the τ₅₀₀ continuum optical-depth scale — the `nicole_tau500` data source, which is the
-default. The alternative, `muram_legacy`, uses the older Rosseland-τ Stokes and a different
-optical-depth grid; it is kept only for reading old checkpoints. The two are deliberately
-isolated from each other (separate caches and normalization statistics), so switching
-sources cannot silently mix data. See [Data Sources](#data-sources).
+the τ₅₀₀ continuum optical-depth scale, then degraded with the Hinode spectral LSF, spatial
+PSF and noise. See [Data Configuration](#data-configuration).
 
 ---
 
@@ -103,10 +100,9 @@ Tesis_maestria_OAN/
 │
 ├── data/                            # Data directory (mostly gitignored)
 │   ├── muram-simulation/            # MURaM snapshots + synthesized τ₅₀₀ Stokes/atmospheres
-│   ├── normalization_stats/         # Per-data-source normalization statistics
-│   │   └── nicole_tau500/           #   isolated from muram_legacy's stats
+│   ├── normalization_stats/         # Normalization statistics (compute_normalization_stats.py)
 │   ├── nicole_assets/               # NICOLE.input templates + LINES atomic data
-│   ├── csv/                         # Opacity tables (kappa.0.dat), etc.
+│   ├── csv/                         # HSRA models (electron and gas pressure), etc.
 │   └── hinode-MODEST/               # Observations, PSF and spectral response files
 │
 └── output/                          # Training outputs
@@ -118,10 +114,10 @@ Tesis_maestria_OAN/
     └── synthesis/                   # NICOLE forward-synthesis comparisons
 ```
 
-Caches live at the repo root and are gitignored: `.muram_cache_nicole_tau500/` (raw,
-post-resample data — **not** normalized, so it survives a normalization change),
-`.muram_balanced_cache_nicole_tau500/` (post-balancing tensors — these *are* normalized and
-must be cleared when normalization changes), and `.modest_cache/` (observations).
+Caches live at the repo root and are gitignored: `.muram_cache/` (degraded profiles, targets
+and physics approximations, not normalized), `.muram_balanced_cache/` (post-balancing
+normalized tensors) and `.modest_cache/` (observations). Their signatures include every
+setting that changes their content, so a stale cache is rebuilt instead of served.
 
 ---
 
@@ -131,11 +127,9 @@ must be cleared when normalization changes), and `.modest_cache/` (observations)
 
 #### `mscnn_model.py`
 - **MSCNNInversionModel**: Base multi-scale convolutional neural network
-- Processes Stokes I and V profiles at multiple scales (1×, 2×, 3×)
+- Processes the Stokes channels (default I, Q, U, V) at multiple scales (1×, 2×, 3×)
 - Architecture: Conv blocks → Multi-scale fusion → Dense layers → Atmospheric stratification output
-- Output width is `3 × n_logtau`, set by the active optical-depth grid: **135 values (45 per
-  T, V_LOS, B_LOS)** for `nicole_tau500`. Older `muram_legacy` checkpoints have 63 (21 each),
-  so a checkpoint's final-layer shape tells you which grid it was trained on.
+- Output width is `3 × n_logtau`: **135 values (45 per T, V_LOS, B_LOS)** on the τ₅₀₀ grid.
 
 #### `pinn_mscnn_model.py`
 - **PhysicsInformedMSCNN**: Extends MSCNN with physics regularization
@@ -187,13 +181,13 @@ must be cleared when normalization changes), and `.modest_cache/` (observations)
   `compute_metric_vs_tau` (RRMSE or correlation vs. log τ, one line per model)
 
 #### `cache_manage.py`
-- **DataCache**: HDF5 caching layer for processed MURaM/MHD/Stokes/physics tensors
+- **MuramDataCache**: HDF5 caching layer for processed MURaM/MHD/Stokes/physics tensors
 - Enforces cache compatibility with config hash and `logtau_values`
 - Reduces repeated preprocessing in normalization, training, and analysis scripts
 
 #### `modest_data.py`
-- **ModestData**: End-to-end MODEST/Hinode data loader + processor
-- Supports deconvolution, optional upsampling/smoothing, polarization masking, and diagnostics
+- **ModestData**: MODEST/Hinode data loader
+- Feeds the observed I, Q, U, V rescaled to a quiet-Sun continuum of 1; polarization masking and diagnostics
 - Provides FITS-based access to observed/inverted profiles and atmospheric products
 
 #### `model_prof_tools.py`
@@ -514,16 +508,13 @@ temp_physics_mode = 'single_height'     # Target log(τ) = 0.0 (photosphere)
 ### Data Configuration
 
 ```python
-# Data source (TrainingConfig.data_source)
-data_source = "nicole_tau500"   # default; or "muram_legacy" for old checkpoints
-
-# MURaM simulation
-min_step, max_step, step_size = 110, 130, 10   # only synthesized steps are usable
+# MURaM simulation (synthesized steps: 110-140 train, 150 validation, 198 test)
+min_step, max_step, step_size = 110, 140, 10
 nx, ny = 480, 480              # Spatial dimensions
 nz = 256                       # Vertical layers
 z_max = 250                    # Limit vertical extent
 
-# Optical depth grid (nicole_tau500): 45 levels, must match the atmos_*_tau500.npz files
+# Optical depth grid: 45 levels, must match the atmos_*_tau500.npz files
 logtau_min, logtau_max, logtau_step = -3.0, 1.4, 0.1
 ```
 
@@ -536,19 +527,6 @@ ls data/muram-simulation/stokes_*_nicole_tau500.npy
 `load_source_arrays` refuses to run if the config's log(τ) grid does not match the grid
 stored in `atmos_<step>_tau500.npz`, so a mismatch fails loudly rather than silently
 misaligning the targets.
-
-<a id="data-sources"></a>
-### Data Sources
-
-`nicole_tau500` and `muram_legacy` are kept fully separate so they can never be mixed:
-
-| | `nicole_tau500` (default) | `muram_legacy` |
-|---|---|---|
-| Stokes file | `stokes_<step>_nicole_tau500.npy` | `stokes_<step>.npy` |
-| Atmosphere | `atmos_<step>_tau500.npz` | remapped at load time |
-| log(τ) grid | 45 levels, −3.0 → 1.4 | 21 levels, −2.0 → 0.0 |
-| Cache | `.muram_cache_nicole_tau500/` | `.muram_cache/` |
-| Normalization | `normalization_stats/nicole_tau500/` | `normalization_stats/` |
 
 ### Spectral Axis
 

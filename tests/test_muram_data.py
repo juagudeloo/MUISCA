@@ -33,12 +33,6 @@ def _quiet(fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
 
-def _write_constant_kappa_table(path: Path, kappa_cm2_g: float) -> None:
-    """Write a kappa.0.dat-style table (56 T x 21 P indices) with one constant opacity."""
-    rows = [f"{it} {ip} {kappa_cm2_g:.6E}" for it in range(56) for ip in range(21)]
-    path.write_text("\n".join(rows) + "\n")
-
-
 # --- MhdData -----------------------------------------------------------------------------
 
 def test_load_step_layout_and_units(tmp_path):
@@ -74,28 +68,6 @@ def test_load_step_layout_and_units(tmp_path):
     assert trimmed["T"].shape == (nx, ny, 2)
 
 
-def test_optical_depth_is_linear_for_constant_opacity(tmp_path):
-    """With constant kappa and rho, tau grows linearly from the top: tau(z) = kappa rho dz (nz-1-z).
-
-    kappa = 0.5 cm^2 g^-1 and rho = 1e-7 g cm^-3 give kappa rho = 5e-8 cm^-1, so each
-    10 km (1e6 cm) layer adds 0.05 to tau. The top layer has tau = 0, clipped to 1e-30
-    (log tau = -30). This checks the integration direction (top down, z index up) and
-    the units of dz.
-    """
-    table = tmp_path / "kappa.dat"
-    _write_constant_kappa_table(table, 0.5)
-    nz = 5
-    mhd = MhdData(str(tmp_path), nx=1, ny=1, nz=nz)
-    shape = (1, 1, nz)
-    mhd.data = {"T": np.full(shape, 5800.0) * u.K, "P": np.full(shape, 1e5) * u.dyn / u.cm ** 2,
-                "rho": np.full(shape, 1e-7) * u.g / u.cm ** 3}
-    _quiet(mhd.load_opacity_table, str(table))
-    logtau = _quiet(mhd.compute_optical_depth, dz=10 * u.km)
-    tau = 10 ** logtau[0, 0]
-    np.testing.assert_allclose(tau[:-1], 0.05 * np.arange(nz - 1, 0, -1), rtol=1e-9)
-    assert logtau[0, 0, -1] == pytest.approx(-30.0)
-
-
 def test_remap_recovers_a_function_linear_in_logtau():
     """Remapping a quantity that is linear in log tau returns it exactly at the new nodes.
 
@@ -116,25 +88,6 @@ def test_remap_recovers_a_function_linear_in_logtau():
 def _gaussian_line(wl, center=6301.5, depth=0.6, sigma=0.03):
     """Absorption line on a continuum of 1."""
     return 1.0 - depth * np.exp(-((wl - center) ** 2) / (2 * sigma ** 2))
-
-
-def test_continuum_normalization_modes():
-    """Per-step mode makes the step's mean continuum exactly 1; fixed mode divides by the given level.
-
-    All four Stokes parameters are divided by the same number, so V / I is unchanged.
-    A non-positive fixed level is rejected.
-    """
-    s = StokesData(".", 110)
-    s.data = {"I": np.array([[[3.0, 3.0, 1.0]], [[5.0, 5.0, 2.0]]]), "V": np.full((2, 1, 3), 0.8)}
-    _, cont = _quiet(s.continuum_normalization, cont_indices=[0, 1])
-    assert cont.mean() == pytest.approx(1.0)
-    assert s.data["V"][0, 0, 0] == pytest.approx(0.2)
-
-    s.data = {"I": np.full((1, 1, 3), 3.0), "V": np.full((1, 1, 3), 0.3)}
-    _quiet(s.continuum_normalization, cont_indices=[0], fixed_ic=1.5)
-    assert s.data["I"][0, 0, 0] == pytest.approx(2.0)
-    with pytest.raises(ValueError):
-        _quiet(s.continuum_normalization, cont_indices=[0], fixed_ic=0.0)
 
 
 @pytest.mark.skipif(not LSF_PATH.exists(), reason="Hinode LSF file absent")
@@ -185,19 +138,6 @@ def test_resample_to_hinode_gives_112_points_on_the_fits_grid():
     s2.nx, s2.ny, s2.nwl = 1, 1, s2.wl.size
     with pytest.raises(AssertionError):
         _quiet(s2.resample_to_hinode, target - 0.0776)
-
-
-def test_add_hinode_noise_has_requested_sigma():
-    """Noise has sigma = noise_level times the continuum (here 1e-3) and zero mean, in every parameter."""
-    s = StokesData(".", 110)
-    s.data = {"I": np.ones((60, 60, 30)), "V": np.zeros((60, 60, 30))}
-    s.nx, s.ny, s.nwl = 60, 60, 30
-    np.random.seed(0)
-    _quiet(s.add_hinode_noise, 1e-3, continuum_intensity=1.0)
-    for key, base in (("I", 1.0), ("V", 0.0)):
-        resid = s.data[key] - base
-        assert resid.std() == pytest.approx(1e-3, rel=0.02)
-        assert abs(resid.mean()) < 1e-5
 
 
 # --- Pixel selection ---------------------------------------------------------------------

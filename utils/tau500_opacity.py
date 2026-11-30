@@ -1,8 +1,8 @@
-"""Approximate continuum opacity at 500 nm (tau_500), for the --tau500 experiment.
+"""Continuum opacity at 500 nm and the tau_500 scale of the training data.
 
-This module now defines the optical depth scale of all training data: the
-``nicole_tau500`` cubes are remapped onto log(tau_500) with ``kappa_500`` (see
-``scripts/synthesis/tau500_multi_step_regen.compute_logtau500``). Validation:
+``kappa_500`` gives the H- mass opacity at 5000 A; :meth:`utils.muram_data.MhdData.compute_optical_depth`
+integrates it over MURaM's columns to put the atmospheres on log(tau_500), and
+:data:`LOGTAU500_GRID` is the grid the training atmospheres are stored on. Validation:
 integrating ``kappa_500`` hydrostatically over the HSRA, anchored at log tau = -4,
 reproduces the HSRA's own log tau within 0.04 dex for -3 <= log tau <= 0.5, and falls
 0.09 / 0.17 dex short at log tau = 1.0 / 1.4 (``tests/test_tau500_opacity.py``).
@@ -14,18 +14,6 @@ Examples:
     >>> k = kappa_500(T, P, rho)                                      # cm^2 g^-1
     >>> bool(k[1] > k[0] > 0)
     True
-
-Original design notes follow.
-
-This is a targeted, deliberately-scoped experiment (see docs discussion),
-NOT a general-purpose stellar-atmosphere opacity code. It exists to test a
-specific hypothesis: that utils/muram_data.py's existing optical-depth
-pipeline uses ROSSELAND-MEAN opacity (data/csv/kappa.0.dat, see
-MhdData.load_opacity_table's own "Rosseland mean opacity" comment and
-notebooks/1-muram_mhd_data.ipynb's markdown), while NICOLE's .model format
-expects log(tau_5000) -- a different physical depth scale -- and that this
-mismatch explains an observed line-depth discrepancy between NICOLE-
-synthesized and true MURaM Stokes profiles.
 
 Physics and approximations, in order of how much they matter:
 
@@ -56,8 +44,7 @@ Physics and approximations, in order of how much they matter:
    particles by number, and trace metals). Only used for the final
    kappa = (opacity per Htot particle) * n_Htot / rho unit conversion.
 
-Interface mirrors utils/muram_data.py's Rosseland kappa_interp: given T (K)
-and Pgas (dyn/cm^2), returns mass opacity kappa_500 in cm^2/g.
+Given T (K) and Pgas (dyn cm^-2), ``kappa_500`` returns the mass opacity in cm^2 g^-1.
 """
 from __future__ import annotations
 
@@ -74,6 +61,10 @@ EV_TO_ERG = 1.602176634e-12
 
 CHI_H_EV = 13.5984  # H ionization potential
 CHI_HMINUS_EV = 0.754  # H- electron affinity
+
+# log(tau_500) grid of the training atmospheres: -3.0 to 1.4 in steps of 0.1 (45 nodes),
+# inside the HSRA's validated monotonic branch.
+LOGTAU500_GRID = np.arange(-3.0, 1.41, 0.1)
 
 
 def _saha_phi(T: np.ndarray) -> np.ndarray:
@@ -287,9 +278,7 @@ def kappa_500(T: np.ndarray, Pgas: np.ndarray, rho: np.ndarray) -> np.ndarray:
     Note:
         Only H- is included, with no He-, H2-, metals or scattering. That is accurate in
         the photosphere (see the HSRA test in the module docstring) and underestimates
-        tau below log tau ~ 1. The interface mirrors the Rosseland ``kappa.0.dat`` path
-        of ``MhdData``, except that rho is passed in, because this opacity is computed per
-        point.
+        tau below log tau ~ 1. rho is passed in because the opacity is computed per point.
 
     Examples:
         >>> import numpy as np

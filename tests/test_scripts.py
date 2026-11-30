@@ -63,16 +63,6 @@ def test_paper_tables_cover_five_models_on_the_new_validation_step():
 
 # --- tau_500 scale of the training atmospheres -------------------------------------------
 
-class _Column:
-    """Minimal stand-in for MhdData holding one column of constant T, P and rho."""
-
-    def __init__(self, nz: int, T: float, P: float, rho: float):
-        """Store ``data`` as (1, 1, nz) Quantities in K, dyn cm^-2 and g cm^-3."""
-        shape = (1, 1, nz)
-        self.data = {"T": np.full(shape, T) * u.K, "P": np.full(shape, P) * u.dyn / u.cm ** 2,
-                     "rho": np.full(shape, rho) * u.g / u.cm ** 3}
-
-
 def test_tau500_is_integrated_from_the_top_of_the_box_down():
     """With uniform gas, tau_500 grows linearly downward from 0 at the top layer (z index up).
 
@@ -80,10 +70,14 @@ def test_tau500_is_integrated_from_the_top_of_the_box_down():
     (nz - 1 - z); the top layer is clipped to log tau = -30. An integration in the wrong
     direction would put the photosphere at the top of the box.
     """
-    from scripts.synthesis.tau500_multi_step_regen import compute_logtau500
+    from utils.muram_data import MhdData
     from utils.tau500_opacity import kappa_500
     nz, T, P, rho = 6, 6000.0, 1e5, 2e-7
-    logtau = compute_logtau500(_Column(nz, T, P, rho), dz_km=10.0)[0, 0]
+    mhd = MhdData(".", nx=1, ny=1, nz=nz)
+    shape = (1, 1, nz)
+    mhd.data = {"T": np.full(shape, T) * u.K, "P": np.full(shape, P) * u.dyn / u.cm ** 2,
+                "rho": np.full(shape, rho) * u.g / u.cm ** 3}
+    logtau = mhd.compute_optical_depth(dz=10.0 * u.km)[0, 0]
     per_layer = float(kappa_500(np.array([T]), np.array([P]), np.array([rho]))[0]) * rho * 1e6
     np.testing.assert_allclose(10 ** logtau[:-1], per_layer * np.arange(nz - 1, 0, -1), rtol=1e-9)
     assert logtau[-1] == pytest.approx(-30.0)
@@ -96,10 +90,10 @@ def test_generator_grid_matches_the_training_grid():
     ``load_source_arrays`` refuses an atmosphere file whose grid differs by more than 1e-6.
     """
     from scripts.base_training import TrainingConfig
-    from scripts.synthesis.tau500_multi_step_regen import NEW_LOGTAU_GRID
+    from utils.tau500_opacity import LOGTAU500_GRID
     grid = TrainingConfig(checkpoint_dir="/tmp/_ck", log_dir="/tmp/_lg").get_logtau_values()
-    assert NEW_LOGTAU_GRID.size == grid.size == 45
-    np.testing.assert_allclose(np.round(NEW_LOGTAU_GRID.astype(np.float32), 6), grid, atol=1e-6)
+    assert LOGTAU500_GRID.size == grid.size == 45
+    np.testing.assert_allclose(np.round(LOGTAU500_GRID.astype(np.float32), 6), grid, atol=1e-6)
 
 
 # --- Fine-tuning -------------------------------------------------------------------------

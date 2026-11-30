@@ -2,11 +2,10 @@
 """Generate MURaM Stokes from zero with NICOLE on the tau_500 scale (issue #5), one row-chunk.
 
 For a row range [--row-start, --row-end) of a MURaM step, this:
-  1. Loads the step's MHD atmosphere and computes log(tau_500) via the H-
-     opacity approximation (utils.tau500_opacity, reused through
-     scripts.synthesis.tau500_multi_step_regen.compute_logtau500).
-  2. Remaps the TRUE T / V_LOS / B_LOS (and geometric height z) onto the fixed
-     tau_500 grid -- the same grid the validated 6-step experiment used.
+  1. Loads the step's MHD atmosphere and computes log(tau_500) with the H-
+     opacity (MhdData.compute_optical_depth, utils.tau500_opacity).
+  2. Remaps the true T / V_LOS / B_LOS (and geometric height z) onto the fixed
+     tau_500 grid (utils.tau500_opacity.LOGTAU500_GRID).
   3. Synthesizes the whole chunk in ONE NICOLE invocation via
      NicoleRunner.run_cube (native binary cube; NICOLE's Fortran loops over
      pixels internally -- no per-pixel Python/subprocess overhead). The cube
@@ -16,11 +15,8 @@ For a row range [--row-start, --row-end) of a MURaM step, this:
      unchanged) plus the tau_500-remapped atmosphere (for coherent retraining
      labels later).
 
-Output normalization is NICOLE's default HSRA-disk-center (Continuum
-reference=1) -- continuum near 1.0. NOTE for the downstream training loader:
-this data is ALREADY continuum-normalized, so the fixed_ic step must be
-skipped for it (see docs/stokes_synthesis_discrepancy_investigation.md,
-conclusion #5) -- that is a separate (retraining) issue, not this script.
+Output normalization is NICOLE's HSRA disk-centre continuum (Continuum
+reference=1), so the continuum is near 1.0.
 
 Chunks are merged into the full frame by merge_tau500_stokes.py.
 """
@@ -39,7 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 from scripts.base_training import TrainingConfig
-from scripts.synthesis.tau500_multi_step_regen import NEW_LOGTAU_GRID, compute_logtau500
+from utils.tau500_opacity import LOGTAU500_GRID
 from utils.muram_data import MhdData
 from utils.synthesis import NicoleRunner, SynthesisConfig, _rmtree_retry
 
@@ -92,9 +88,9 @@ def main():
     mhd.load_step(step=args.step, z_max=train_cfg.z_max, read_horizontal_field=True)
 
     print("Computing log(tau_500)...")
-    logtau500 = compute_logtau500(mhd, dz_km=train_cfg.dz_km)  # (nx, ny, nz_geom)
+    logtau500 = mhd.compute_optical_depth(dz=train_cfg.dz_km * u.km)  # (nx, ny, nz_geom)
 
-    G = NEW_LOGTAU_GRID
+    G = LOGTAU500_GRID
     nz = len(G)
     T_full = mhd.data["T"].value
     Vz_full = mhd.data["Vz"].to(u.km / u.s).value

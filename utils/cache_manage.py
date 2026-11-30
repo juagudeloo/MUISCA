@@ -21,7 +21,7 @@ after changing an approximation both must be cleared (or their hashes must chang
 Examples:
     The training loop's use of the per-step cache, in short::
 
-        cache = MuramDataCache(".muram_cache_nicole_tau500")
+        cache = MuramDataCache(".muram_cache")
         if cache.exists(step, config_hash, logtau_values=logtau):
             stokes, mhd, approx = cache.load_raw(step)
         else:
@@ -812,7 +812,7 @@ class MuramDataCache:
         """Print :meth:`get_cache_stats` and a per-step table.
 
         Examples:
-            >>> MuramDataCache(".muram_cache_nicole_tau500").print_cache_info()  # doctest: +SKIP
+            >>> MuramDataCache(".muram_cache").print_cache_info()  # doctest: +SKIP
         """
         stats = self.get_cache_stats()
         
@@ -884,13 +884,13 @@ class ModestDataCache:
         """Hash of the MODEST processing settings (12 hex digits).
 
         Args:
-            config_dict: JSON-serializable settings (paths, upsampling factor, V multiplier...).
+            config_dict: JSON-serializable settings (e.g. the scan folder).
 
         Returns:
             The hash string.
 
         Examples:
-            >>> len(ModestDataCache.make_config_hash({"upsampling_factor": 2}))
+            >>> len(ModestDataCache.make_config_hash({"products": "observed_iquv"}))
             12
         """
         return ModestDataCache._config_hash(config_dict)
@@ -1073,9 +1073,6 @@ class ModestDataCache:
                 f.create_dataset('continuum', data=arr, compression='lzf')
 
             _save_stokes_dict('obs_stokes', payload.get('obs_stokes'))
-            _save_stokes_dict('upsampled_stokes', payload.get('upsampled_stokes'))
-            _save_stokes_dict('deconvolved_stokes', payload.get('deconvolved_stokes'))
-            _save_stokes_dict('smoothed_stokes', payload.get('smoothed_stokes'))
             _save_stokes_dict('inverted_profs', payload.get('inverted_profs'))
 
             arr = self._array_like(payload.get('inverted_atmos'))
@@ -1088,7 +1085,8 @@ class ModestDataCache:
                 for param, tau_dict in spinor.items():
                     param_grp = spin_grp.create_group(param)
                     tau_values = [float(tau) for tau in sorted(tau_dict.keys())]
-                    param_grp.attrs['tau_values'] = np.asarray(tau_values, dtype=np.float32)
+                    # float64, so the keys reload exactly (e.g. -0.8, not -0.800000011920929).
+                    param_grp.attrs['tau_values'] = np.asarray(tau_values, dtype=np.float64)
                     for idx, tau in enumerate(tau_values):
                         param_grp.create_dataset(f"{idx:03d}", data=np.asarray(tau_dict[tau]), compression='lzf')
 
@@ -1124,9 +1122,6 @@ class ModestDataCache:
 
             payload['continuum'] = f['continuum'][:] if 'continuum' in f else None
             payload['obs_stokes'] = _load_stokes_dict('obs_stokes')
-            payload['upsampled_stokes'] = _load_stokes_dict('upsampled_stokes')
-            payload['deconvolved_stokes'] = _load_stokes_dict('deconvolved_stokes')
-            payload['smoothed_stokes'] = _load_stokes_dict('smoothed_stokes')
             payload['inverted_profs'] = _load_stokes_dict('inverted_profs')
             payload['inverted_atmos'] = f['inverted_atmos'][:] if 'inverted_atmos' in f else None
 

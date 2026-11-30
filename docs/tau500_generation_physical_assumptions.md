@@ -18,7 +18,7 @@ roughly by how much each assumption is expected to matter physically.
 
 ## 1. Continuum opacity for the τ₅₀₀ grid
 
-Source: `utils/tau500_opacity.py`, `scripts/synthesis/tau500_multi_step_regen.py::compute_logtau500`
+Source: `utils/tau500_opacity.py`, `utils/muram_data.py::MhdData.compute_optical_depth`
 
 - **Only H⁻ bound-free + free-free opacity is included.** He⁻, H₂⁻,
   metals, and scattering are all omitted. The opacity formula itself is

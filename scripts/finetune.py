@@ -109,10 +109,7 @@ _EXPERIMENT_CONFIG_SECTIONS = ("data_config", "training_config", "model_config",
 
 
 def source_step_exists(step: int, config: TrainingConfig) -> bool:
-    """Whether a MURaM step has source files for the configured data source.
-
-    ``nicole_tau500`` needs ``stokes_<step>_nicole_tau500.npy`` and ``atmos_<step>_tau500.npz``;
-    ``muram_legacy`` needs ``stokes_<step>.npy`` (the names ``load_source_arrays`` reads).
+    """Whether a MURaM step has its training files (``stokes_<step>_nicole_tau500.npy``, ``atmos_<step>_tau500.npz``).
 
     Args:
         step: Simulation step.
@@ -126,15 +123,13 @@ def source_step_exists(step: int, config: TrainingConfig) -> bool:
         True
     """
     sim_dir = Path(config.data_path) / "muram-simulation"
-    if config.data_source == "nicole_tau500":
-        return (sim_dir / f"stokes_{step}_nicole_tau500.npy").exists() and (
-            sim_dir / f"atmos_{step}_tau500.npz"
-        ).exists()
-    return (sim_dir / f"stokes_{step}.npy").exists()
+    return (sim_dir / f"stokes_{step}_nicole_tau500.npy").exists() and (
+        sim_dir / f"atmos_{step}_tau500.npz"
+    ).exists()
 
 
 def available_source_steps(config: TrainingConfig) -> list:
-    """Steps that have source files on disk for the configured data source (for error messages).
+    """Steps that have training files on disk (for error messages).
 
     Args:
         config: The training configuration.
@@ -147,10 +142,7 @@ def available_source_steps(config: TrainingConfig) -> list:
         [110, 120, 130]
     """
     sim_dir = Path(config.data_path) / "muram-simulation"
-    if config.data_source == "nicole_tau500":
-        pattern, strip = "stokes_*_nicole_tau500.npy", "_nicole_tau500"
-    else:
-        pattern, strip = "stokes_*.npy", ""
+    pattern, strip = "stokes_*_nicole_tau500.npy", "_nicole_tau500"
     steps = []
     for path in sim_dir.glob(pattern):
         token = path.stem.replace("stokes_", "").replace(strip, "")
@@ -198,7 +190,7 @@ def apply_experiment_config(config: TrainingConfig, experiment_config: dict) -> 
     """Copy a base run's settings onto a configuration and return the applied ones.
 
     Settings are set as attributes after construction, so ``__post_init__`` does not run
-    again for them (e.g. a different ``data_source`` would not redirect the paths).
+    again for them.
 
     Args:
         config: Configuration to update in place.
@@ -369,8 +361,7 @@ def run_fine_tune_single_variation(
     print(f"Output dir: {output_dir}")
     
     # Load checkpoint and setup config with mandatory Bz balancing. This must happen BEFORE
-    # the normalizers are loaded, since their paths are data-source dependent and come from
-    # the config.
+    # the normalizers are loaded, since their paths come from the config.
     config, checkpoint_data = load_and_adapt_config(
         checkpoint_path,
         finetune_epochs_override=finetune_epochs_override,
@@ -378,13 +369,12 @@ def run_fine_tune_single_variation(
         balance_overrides=balance_overrides,
     )
     print(f"✓ Config prepared: Bz balancing ENFORCED (mandatory for fine-tuning)")
-    print(f"  Data source:      {config.data_source}")
     print(f"  Step range:       {config.min_step}..{config.max_step} step {config.step_size}")
     print(f"  Bz balance depth: tau_idx={config.bz_balance_tau_idx}")
     print(f"  Fine-tune epochs: {config.n_epochs}")
 
-    # Load the SAME normalizers the base run used, resolved from the config so they follow
-    # the data source (mirrors base_training.py). Fine-tuning must never refit these: the Bz
+    # Load the SAME normalizers the base run used, resolved from the config (mirrors
+    # base_training.py). Fine-tuning must never refit these: the Bz
     # asinh scale B0_transform_per_tau is baked into the pretrained weights' output space
     # (physical Bz = B0 * sinh(pred * std + mean)), so changing it would silently reinterpret
     # every prediction. This holds even when --steps selects a different range.
@@ -404,8 +394,7 @@ def run_fine_tune_single_variation(
         raise ValueError(
             f"Normalizer/config optical-depth mismatch: {mhd_norm_path} has n_tau="
             f"{mhd_normalizer.n_tau}, but the config's logtau grid has {config.get_n_logtau()} "
-            f"levels (data_source={config.data_source}). Recompute normalization stats for "
-            "this data source, or point data_source at the one these stats were built for."
+            "levels. Recompute the normalization statistics on this grid."
         )
 
     # Same reproducibility guarantee as base training: seed before the model exists so the
@@ -423,7 +412,6 @@ def run_fine_tune_single_variation(
         "base_experiment": experiment_name,
     })
     mlflow.log_params(flatten_params({
-        "data_source": config.data_source,
         "min_step": config.min_step,
         "max_step": config.max_step,
         "step_size": config.step_size,
@@ -479,12 +467,11 @@ def run_fine_tune_single_variation(
     else:
         all_steps = list(range(config.min_step, config.max_step + 1, config.step_size))
 
-    # Fail before training rather than partway through it: only a subset of MURaM steps has
-    # ever been synthesized for a given data source.
+    # Fail before training rather than partway through it: only some MURaM steps are synthesized.
     missing = [s for s in all_steps if not source_step_exists(s, config)]
     if missing:
         raise FileNotFoundError(
-            f"Requested fine-tuning steps have no {config.data_source} Stokes on disk: {missing}\n"
+            f"Requested fine-tuning steps have no training files on disk: {missing}\n"
             f"Available under {Path(config.data_path) / 'muram-simulation'}: "
             f"{available_source_steps(config)}\n"
             "Synthesize them first, or pass --steps with ones that exist."
@@ -730,7 +717,7 @@ def main():
         '--finetune-epochs',
         type=int,
         default=None,
-        help='Number of fine-tuning epochs (default: 10% of original training epochs, min 5)'
+        help='Number of fine-tuning epochs (default: 10%% of original training epochs, min 5)'
     )
     parser.add_argument(
         '--output-base-dir',

@@ -49,7 +49,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.base_training import TrainingConfig
+from scripts.base_training import TrainingConfig, degrade_training_stokes, load_source_arrays
 from utils.analysis import AnalysisModelPipeline
 from utils.cache_manage import ModestDataCache
 from utils.hinode_wavelengths import N_WL_OBSERVED, hinode_grid_first_and_step_mA
@@ -146,9 +146,6 @@ class SynthesisConfig:
         muram_step: MURaM step for ``source="muram"``.
         add_gt_pressure: Give NICOLE MURaM's gas pressure instead of solving
             hydrostatic equilibrium from a flat electron-pressure seed.
-        stokes_v_multiplier: Factor on observed V; -1 by default (see
-            :class:`utils.modest_data.ModestData`).
-        prediction_input_mode: MODEST input grid, ``"upsampled"`` or ``"downsampled"``.
         wl_first: First wavelength in A (default: from the FITS header).
         wl_step_mA: Wavelength step in mA (default: from the FITS header).
         n_wl: Number of wavelengths (112).
@@ -179,8 +176,6 @@ class SynthesisConfig:
     use_modest_cache: bool = True
     apply_polarization_mask: bool = False
     polarization_threshold: float = 1e-2
-    stokes_v_multiplier: float = -1.0
-    prediction_input_mode: str = "upsampled"
 
     # NICOLE wavelength grid (MODEST/Hinode SP Fe I 6301.5/6302.5 window). None derives
     # it from the MODEST FITS header in __post_init__ (utils.hinode_wavelengths), so the
@@ -402,29 +397,24 @@ class PredictionExporter:
     def _load_modest_stokes(cfg: SynthesisConfig) -> tuple[dict[str, np.ndarray], np.ndarray]:
         """MODEST profiles prepared as in the analysis (``ModestData.load_all``), and their wavelength axis.
 
-        Returns the continuum-normalized (not statistically normalized) ``{"I", "V"}`` cubes.
+        Returns the continuum-normalized (not statistically normalized) I, Q, U, V cubes.
         """
-        modest = ModestData(
-            circular_polarization_threshold=cfg.polarization_threshold,
-            stokes_v_multiplier=cfg.stokes_v_multiplier,
-        )
+        modest = ModestData(circular_polarization_threshold=cfg.polarization_threshold)
         modest_cache = ModestDataCache(cache_dir=cfg.modest_cache_dir)
         modest_data = modest.load_all(
             region_bounds=tuple(cfg.crop_bounds) if cfg.crop_bounds is not None else None,
             apply_mask=cfg.apply_polarization_mask,
             cache=modest_cache,
             use_cache=cfg.use_modest_cache,
-            prediction_input_mode=cfg.prediction_input_mode,
         )
 
-        prediction_stokes = modest_data.get("prediction_stokes", modest_data["smoothed_stokes"])
+        prediction_stokes = modest_data["prediction_stokes"]
         wl_raw = modest_data.get("wl", np.arange(prediction_stokes["I"].shape[-1]))
         wavelength = np.asarray(
             wl_raw.value if hasattr(wl_raw, "value") else wl_raw,
             dtype=np.float64,
         )
-        # No spectral transforms in v1 -- defaults match the analysis script's
-        # no-shift, no-scale, no-invert path.
+        # No spectral transforms: the analysis script's defaults.
         prediction_stokes = transform_modest_stokes_profiles(
             stokes=prediction_stokes,
             wavelength_angstrom=wavelength,
@@ -444,67 +434,33 @@ class PredictionExporter:
     ) -> tuple[dict[str, np.ndarray], np.ndarray, Optional[np.ndarray]]:
         """MURaM profiles of ``cfg.muram_step`` prepared as at training time, and optionally the gas pressure.
 
-        Note:
-            This reads the ``stokes_<step>.npy`` cube of the ``muram_legacy`` source
-            (Rosseland tau for the pressure) whatever the checkpoint's data source, so for
-            ``nicole_tau500`` models the input differs from the training profiles (e.g.
-            continuum 0.91 instead of 0.97 at one pixel of step 198). Models trained with
-            the spatial PSF are refused (``NotImplementedError``).
+        The profiles come from :func:`scripts.base_training.load_source_arrays` and
+        :func:`scripts.base_training.degrade_training_stokes` with the checkpoint's own
+        configuration (LSF, PSF, 112 Hinode wavelengths), so the model sees what it was
+        trained on. The gas pressure (dyn cm^-2) is MURaM's, interpolated onto the model's
+        log tau_500 nodes column by column.
 
         Returns ``(prediction_stokes, wavelength, gt_pressure)``.
         """
-        # Reuse the exact per-model config (LSF path, continuum-normalization
-        # mode, stokes_mult_factor, ...) the checkpoint was actually trained
-        # with -- same call scripts/analysis/muram_analysis.py makes.
         train_cfg = pipeline.build_runtime_training_config(model_cfg)
-        if train_cfg.spatial_psf:
-            # This path does not apply the spatial PSF, so a PSF-trained model would get
-            # profiles with MURaM's full granulation contrast.
-            raise NotImplementedError(
-                "The MURaM bridge does not degrade the profiles with the spatial PSF; it only "
-                "serves models trained without it."
-            )
-        data_path = Path(train_cfg.data_path)
-
-        mhd = MhdData(
-            data_path=data_path / "muram-simulation",
-            nx=train_cfg.nx,
-            ny=train_cfg.ny,
-            nz=train_cfg.nz,
-        )
-        mhd.load_step(step=cfg.muram_step, z_max=train_cfg.z_max)
-
-        stokes = StokesData(
-            data_dir=data_path / "muram-simulation",
-            step=cfg.muram_step,
-            wavelength_range=(6300.5, 6303.5),
-            wavelength_step=0.01,
-        )
-        stokes.load_stokes()
-        stokes_cont_indices = train_cfg.stokes_cont_indices or [0, 1, 2, 3]
-        fixed_ic = (
-            float(train_cfg.stokes_fixed_ic) if train_cfg.stokes_ic_mode == "fixed_global" else None
-        )
-        stokes.continuum_normalization(cont_indices=stokes_cont_indices, fixed_ic=fixed_ic)
-        if train_cfg.stokes_mult_factor != 1.0:
-            stokes.data["I"] = stokes.data["I"] * train_cfg.stokes_mult_factor
-            stokes.data["V"] = stokes.data["V"] * train_cfg.stokes_mult_factor
-        stokes.load_hinode_lsf(data_path / train_cfg.lsf_path)
-        stokes.apply_spectral_convolution()
-        stokes.resample_to_hinode()
-
-        prediction_stokes = {"I": stokes.data["I"], "V": stokes.data["V"]}
+        stokes, _ = load_source_arrays(cfg.muram_step, train_cfg)
+        degrade_training_stokes(stokes, train_cfg)
+        prediction_stokes = {k: stokes.data[k] for k in ("I", "Q", "U", "V")}
         wavelength = np.asarray(stokes.hinode_wl, dtype=np.float64)
 
         gt_pressure = None
         if cfg.add_gt_pressure:
-            mhd.load_opacity_table(kappa_path=data_path / train_cfg.kappa_path)
-            mhd.compute_optical_depth(dz=train_cfg.dz_km * u.km)
-            mhd.remap_to_optical_depth(pred_tau_arr, quantities=["P"])
-            p_arr = mhd.od_data["P"]
-            gt_pressure = np.asarray(
-                p_arr.value if hasattr(p_arr, "value") else p_arr, dtype=np.float64
-            )
+            data_path = Path(train_cfg.data_path)
+            mhd = MhdData(data_path=data_path / "muram-simulation",
+                          nx=train_cfg.nx, ny=train_cfg.ny, nz=train_cfg.nz)
+            mhd.load_step(step=cfg.muram_step, z_max=train_cfg.z_max)
+            logtau = mhd.compute_optical_depth(dz=train_cfg.dz_km * u.km)   # decreasing with height index
+            pressure = mhd.data["P"].value
+            grid = np.asarray(pred_tau_arr, dtype=np.float64)
+            gt_pressure = np.empty(logtau.shape[:2] + (grid.size,), dtype=np.float64)
+            for ix in range(logtau.shape[0]):
+                for iy in range(logtau.shape[1]):
+                    gt_pressure[ix, iy] = np.interp(grid, logtau[ix, iy, ::-1], pressure[ix, iy, ::-1])
 
         return prediction_stokes, wavelength, gt_pressure
 

@@ -218,23 +218,18 @@ loading, the actual `predict_and_denormalize()` inference call, the returned
 `WholeRegionPrediction` shape) is shared, unbranched code:
 
 - **`source="modest"`** (`PredictionExporter._load_modest_stokes`): the
-  original MODEST path, unchanged.
-- **`source="muram"`** (`PredictionExporter._load_muram_stokes`): loads the
-  requested `cfg.muram_step` via the exact raw `MhdData`+`StokesData`
-  sequence used elsewhere in the codebase for MURaM ingestion (`load_step` →
-  `load_opacity_table` → `compute_optical_depth` → `remap_to_optical_depth`
-  for `T`/`Vz`/`Bz`; `load_stokes` → `continuum_normalization` →
-  `load_hinode_lsf` → `apply_spectral_convolution` → `resample_to_hinode`),
-  using `pipeline.build_runtime_training_config(model_cfg)` so the LSF path,
-  continuum-normalization mode, and `stokes_mult_factor` match what the
-  checkpoint was actually trained with (the same config
-  `scripts/analysis/muram_analysis.py` builds). Deliberately does **not**
-  reuse `scripts.base_training.load_and_prepare_step()`/`MuramStepDataset`,
-  since that helper normalizes Stokes I/V *inside* its own `__init__` and
-  never retains the raw (continuum-normalized-only) profile the bridge needs
-  for the `stokes_obs`/comparison-target field. MURaM's own spatial grid
-  already matches the grid the model's Stokes input is built on, so — unlike
-  MODEST — no upsample-to-a-finer-prediction-grid step is needed.
+  observed I, Q, U, V rescaled to the quiet Sun (`ModestData.load_all`), the
+  model's input.
+- **`source="muram"`** (`PredictionExporter._load_muram_stokes`): the step's
+  training profiles through `scripts.base_training.load_source_arrays` and
+  `degrade_training_stokes`, with `pipeline.build_runtime_training_config(model_cfg)`
+  so the LSF, spatial PSF and channels match what the checkpoint was trained
+  with (the same config `scripts/analysis/muram_analysis.py` builds). With
+  `--add-gt-pressure`, MURaM's gas pressure is interpolated onto the model's
+  log tau_500 nodes (`MhdData.compute_optical_depth`). It does not reuse
+  `load_and_prepare_step()`/`MuramStepDataset`, which normalize the profiles
+  and do not keep the continuum-normalized profile the bridge stores in
+  `stokes_obs`.
 
 Reused symbols:
 

@@ -4,7 +4,7 @@ This module holds the shared machinery; ``scripts/experiments/ablation_study.py`
 entry point used for the paper and calls it.
 
 * :class:`TrainingConfig`: every setting, with validation and path defaults.
-* Data: :func:`load_source_arrays` reads one step (``nicole_tau500`` or ``muram_legacy``),
+* Data: :func:`load_source_arrays` reads one step (NICOLE profiles on the tau_500 scale),
   :func:`load_and_prepare_step` degrades it to Hinode (LSF, resampling), computes the
   physics approximations, balances the pixels and builds the Dataset, using the per-step
   cache when it can. The balanced cache (:func:`build_or_refresh_balanced_cache`) stores
@@ -97,10 +97,9 @@ class TrainingConfig:
 
     Defaults worth knowing:
 
-    * ``data_source="nicole_tau500"``: the normalization statistics and caches get
-      ``nicole_tau500`` paths (``normalization_stats/nicole_tau500/...``,
-      ``.muram_cache_nicole_tau500``), and ``stokes_ic_mode`` is forced to ``"per_step"``
-      because those profiles are already normalized to the HSRA continuum.
+    * The training profiles (``stokes_<step>_nicole_tau500.npy``) are NICOLE syntheses
+      normalized to the HSRA continuum; their atmospheres (``atmos_<step>_tau500.npz``) are
+      on the tau_500 scale.
     * The log tau grid is -3.0 to 1.4 in steps of 0.1 (45 nodes), the grid the tau_500 data
       were generated on.
     * ``temp_continuum_indices`` default to ``[108, 109, 110, 111]`` (6303.19 to 6303.26 A,
@@ -117,7 +116,6 @@ class TrainingConfig:
     data_path: str = "/scratchsan/observatorio/juagudeloo/MUISCA/data/"
     mhd_normalizer_path: str = "normalization_stats/mhd_normalization.json"
     stokes_normalizer_path: str = "normalization_stats/stokes_normalization.json"
-    kappa_path: str = "csv/kappa.0.dat"
     lsf_path: str = "hinode-MODEST/PSFs/hinode_sp.spline.psf"
     psf_path: str = "hinode-MODEST/PSFs/hinode_psf_bin.0.16.fits"
     
@@ -131,20 +129,15 @@ class TrainingConfig:
     dz_km: float = 10.0
     step_size: int = 1  # Step size between simulation steps
 
-    # Optical depth remapping grid (used by MURaM -> tau mapping).
-    # Defaults are the tau_500 grid NICOLE-generated data is fixed to
-    # (scripts/synthesis/tau500_multi_step_regen.py: NEW_LOGTAU_GRID, 45 levels).
-    # If logtau_values is provided, it overrides min/max/step
+    # Optical depth grid: the tau_500 grid the training atmospheres were generated on
+    # (utils.tau500_opacity.LOGTAU500_GRID, 45 levels). logtau_values overrides min/max/step.
     logtau_values: list[float] | None = None
     logtau_min: float = -3.0
     logtau_max: float = 1.4
     logtau_step: float = 0.1
 
-    # Stokes continuum normalization policy
+    # Continuum wavelength indices of the synthesized profiles (for the continuum map)
     stokes_cont_indices: list[int] | None = None
-    stokes_ic_mode: str = "fixed_global"  # 'per_step' or 'fixed_global'
-    stokes_fixed_ic: float | None = None
-    stokes_mult_factor: float = 1.0
 
     # Observational degradation of the training profiles. The spatial PSF is part of the
     # cached profiles; the noise is drawn anew for every training batch (never cached, so the
@@ -157,11 +150,6 @@ class TrainingConfig:
     # 1.27e-3 of the quiet-Sun continuum, first 8 wavelengths); MURaM's mean continuum is
     # 0.97 of the HSRA one, a 3 % difference below that measurement's spread.
     hinode_noise: float = 1.2e-3
-
-    # Training data source: 'nicole_tau500' (NICOLE-synthesized on tau_500,
-    # stokes_{step}_nicole_tau500.npy) or 'muram_legacy' (Rosseland-tau grid,
-    # stokes_{step}.npy)
-    data_source: str = "nicole_tau500"
 
     # Training parameters
     n_epochs: int = 20
@@ -271,8 +259,6 @@ class TrainingConfig:
     modest_cache_dir: str = "/scratchsan/observatorio/juagudeloo/MUISCA/.modest_cache"
     no_modest_cache: bool = False
     clear_modest_cache: bool = False
-    modest_downsample_prediction_input: bool = True
-    modest_stokes_v_multiplier: float = -1.0
     modest_polarization_mask: bool = False
     modest_polarization_threshold: float = 1e-2
     modest_crop_bounds: list[int] | tuple[int, int, int, int] | None = None
@@ -285,11 +271,11 @@ class TrainingConfig:
     modest_temp_calibration_clip_quantiles: list[float] | tuple[float, float] | None = None
 
     def __post_init__(self):
-        """Fill defaults, redirect paths for non-legacy data sources, and validate every setting.
+        """Fill defaults and validate every setting.
 
         Raises:
-            ValueError: For an unknown data source, continuum mode, gate mode, balancing mode or
-                scope, cache strategy, calibration mode, or an out-of-range value.
+            ValueError: For an unknown gate mode, balancing mode or scope, cache strategy,
+                calibration mode or Stokes channel, or an out-of-range value.
         """
         if self.scales is None:
             self.scales = [1, 2, 3]
@@ -299,48 +285,6 @@ class TrainingConfig:
             raise ValueError(f"hinode_noise must be a finite number >= 0, got {self.hinode_noise}")
         self.stokes_channels = validate_stokes_channels(self.stokes_channels)
 
-        valid_data_sources = {"muram_legacy", "nicole_tau500"}
-        if self.data_source not in valid_data_sources:
-            raise ValueError(
-                f"data_source must be one of {sorted(valid_data_sources)}, got {self.data_source!r}"
-            )
-        # Each data source has its own normalization-statistics folder.
-        if self.data_source != "muram_legacy":
-            default_mhd_norm_path = "normalization_stats/mhd_normalization.json"
-            default_stokes_norm_path = "normalization_stats/stokes_normalization.json"
-            if self.mhd_normalizer_path == default_mhd_norm_path:
-                self.mhd_normalizer_path = f"normalization_stats/{self.data_source}/mhd_normalization.json"
-            if self.stokes_normalizer_path == default_stokes_norm_path:
-                self.stokes_normalizer_path = f"normalization_stats/{self.data_source}/stokes_normalization.json"
-
-        if self.data_source == "muram_legacy" and self.stokes_ic_mode == "fixed_global" and self.stokes_fixed_ic is None:
-            ic_stats_path = Path(self.data_path) / "normalization_stats" / "ic_reference_stats.json"
-            if ic_stats_path.exists():
-                with open(ic_stats_path, "r", encoding="utf-8") as f:
-                    ic_payload = json.load(f)
-                fixed_ic = ic_payload.get("fixed_ic")
-                if fixed_ic is not None:
-                    self.stokes_fixed_ic = float(fixed_ic)
-
-        if self.data_source != "muram_legacy" and self.stokes_ic_mode == "fixed_global" and self.stokes_fixed_ic is None:
-            # fixed_ic is meaningless for pre-normalized sources (already continuum-
-            # normalized by NICOLE); skip it instead of requiring an unrelated legacy
-            # ic_reference_stats.json.
-            self.stokes_ic_mode = "per_step"
-
-        if not np.isfinite(float(self.stokes_mult_factor)) or float(self.stokes_mult_factor) <= 0:
-            raise ValueError(f"stokes_mult_factor must be finite and > 0, got {self.stokes_mult_factor}")
-
-        valid_ic_modes = {"per_step", "fixed_global"}
-        if self.stokes_ic_mode not in valid_ic_modes:
-            raise ValueError(
-                f"stokes_ic_mode must be one of {sorted(valid_ic_modes)}, got {self.stokes_ic_mode!r}"
-            )
-        if self.stokes_ic_mode == "fixed_global":
-            if self.stokes_fixed_ic is None:
-                raise ValueError("stokes_fixed_ic is required when stokes_ic_mode='fixed_global'")
-            if not np.isfinite(float(self.stokes_fixed_ic)) or float(self.stokes_fixed_ic) <= 0:
-                raise ValueError(f"stokes_fixed_ic must be finite and > 0, got {self.stokes_fixed_ic}")
         if self.temp_continuum_indices is None:
             # Red end of the Hinode grid (6303.19-6303.26 A); the blue end is in the Fe I 6301.5 wing
             self.temp_continuum_indices = [108, 109, 110, 111]
@@ -357,15 +301,11 @@ class TrainingConfig:
             self.logtau_values = None
         # Normalize cache dir (allow shared override via env)
         default_cache = "/scratchsan/observatorio/juagudeloo/MUISCA/.muram_cache"
-        if self.data_source != "muram_legacy" and self.cache_dir == default_cache:
-            self.cache_dir = f"{default_cache}_{self.data_source}"
         if (not self.cache_dir or self.cache_dir == default_cache) and os.environ.get("MURAM_CACHE_DIR"):
             self.cache_dir = os.environ["MURAM_CACHE_DIR"]
         self.cache_dir = str(Path(self.cache_dir).expanduser().resolve())
 
         default_balanced_cache = "/scratchsan/observatorio/juagudeloo/MUISCA/.muram_balanced_cache"
-        if self.data_source != "muram_legacy" and self.balanced_cache_dir == default_balanced_cache:
-            self.balanced_cache_dir = f"{default_balanced_cache}_{self.data_source}"
         if (not self.balanced_cache_dir or self.balanced_cache_dir == default_balanced_cache) and os.environ.get("MURAM_BALANCED_CACHE_DIR"):
             self.balanced_cache_dir = os.environ["MURAM_BALANCED_CACHE_DIR"]
         self.balanced_cache_dir = str(Path(self.balanced_cache_dir).expanduser().resolve())
@@ -416,11 +356,6 @@ class TrainingConfig:
 
         if self.modest_temp_calibration_file:
             self.modest_temp_calibration_file = str(Path(self.modest_temp_calibration_file).expanduser().resolve())
-
-        if not np.isfinite(float(self.modest_stokes_v_multiplier)) or float(self.modest_stokes_v_multiplier) == 0.0:
-            raise ValueError(
-                f"modest_stokes_v_multiplier must be finite and non-zero, got {self.modest_stokes_v_multiplier}"
-            )
 
         valid_bz_balance_modes = {"mean_abs", "max_abs", "tau_index"}
         self.bz_balance_mode = str(self.bz_balance_mode).lower()
@@ -795,9 +730,8 @@ def input_noise_scale(config: TrainingConfig, stokes_normalizer: StokesNormalize
     """Noise sigma of each input channel in normalized units, or ``None`` without noise.
 
     Every input is divided by ``std + epsilon`` of its Stokes parameter, so a physical
-    sigma ``config.hinode_noise`` (continuum units: HSRA for ``nicole_tau500``, the step's
-    continuum for ``muram_legacy``) becomes ``hinode_noise * stokes_mult_factor /
-    (std + epsilon)`` for each channel (the legacy inputs are scaled by that factor).
+    sigma ``config.hinode_noise`` (units of the HSRA continuum) becomes
+    ``hinode_noise / (std + epsilon)`` for each channel.
 
     Args:
         config: The training configuration.
@@ -824,7 +758,7 @@ def input_noise_scale(config: TrainingConfig, stokes_normalizer: StokesNormalize
     if stokes_normalizer is None:
         raise ValueError("hinode_noise > 0 needs the Stokes normalizer to scale the noise")
     stats = stokes_normalizer.final_stats
-    sigma = config.hinode_noise * float(config.stokes_mult_factor)
+    sigma = float(config.hinode_noise)
     channels = config.stokes_channels if channels is None else channels
     return torch.tensor([sigma / (float(stats[c]["std"]) + epsilon) for c in channels], dtype=torch.float32)
 
@@ -881,13 +815,12 @@ def file_content_hash(path: Path) -> str | None:
 def check_normalizer_velocity_target(mhd_normalizer: MhdNormalizer, config: TrainingConfig) -> None:
     """Refuse MHD statistics that do not describe the ``v_los`` velocity target.
 
-    The ``nicole_tau500`` steps carry ``v_los`` = -Vz (positive = redshift). Statistics of
-    +Vz, or that record no convention, would shift every normalized velocity by twice the
-    mean. The ``muram_legacy`` source is not checked.
+    The steps carry ``v_los`` = -Vz (positive = redshift). Statistics of +Vz, or that record
+    no convention, would shift every normalized velocity by twice the mean.
 
     Args:
         mhd_normalizer: The loaded MHD normalizer.
-        config: The run's configuration (its data source).
+        config: The run's configuration.
 
     Raises:
         ValueError: If the statistics record no convention or another one than ``v_los``.
@@ -904,8 +837,6 @@ def check_normalizer_velocity_target(mhd_normalizer: MhdNormalizer, config: Trai
         ...
         ValueError: The MHD normalization statistics do not record their velocity convention but the steps carry v_los; recompute them with scripts/compute_normalization_stats.py.
     """
-    if config.data_source != "nicole_tau500":
-        return
     stored = getattr(mhd_normalizer, "velocity_target", None)
     if stored != VELOCITY_TARGET:
         label = (f"describe {stored}" if stored is not None
@@ -1011,10 +942,7 @@ def source_data_fingerprint(step: int, config: TrainingConfig) -> dict:
         {}
     """
     sim_dir = Path(config.data_path) / "muram-simulation"
-    if config.data_source == "nicole_tau500":
-        names = [f"stokes_{step}_nicole_tau500.npy", f"atmos_{step}_tau500.npz"]
-    else:
-        names = [f"stokes_{int(step):03d}000.npy"]
+    names = [f"stokes_{step}_nicole_tau500.npy", f"atmos_{step}_tau500.npz"]
     out = {}
     for name in names:
         path = sim_dir / name
@@ -1033,8 +961,8 @@ def build_cache_config_signature(config: TrainingConfig, step: int | None = None
             regenerated step invalidates its cache entry.
 
     Returns:
-        JSON-serializable dict: data source, grid sizes, wavelength settings, log tau grid,
-        continuum normalization, the black-body settings and, with ``step``, the source
+        JSON-serializable dict: grid sizes, wavelength settings, log tau grid, continuum
+        indices, the degradation and black-body settings and, with ``step``, the source
         files' fingerprint.
 
     Note:
@@ -1046,11 +974,10 @@ def build_cache_config_signature(config: TrainingConfig, step: int | None = None
         >>> tmp = tempfile.mkdtemp()
         >>> cfg = TrainingConfig(checkpoint_dir=tmp, log_dir=tmp)
         >>> sig = build_cache_config_signature(cfg)
-        >>> sig["data_source"], sig["wl_range"]
-        ('nicole_tau500', (15, 60))
+        >>> sig["wl_range"], sig["spatial_psf"]
+        ((15, 60), True)
     """
     return {
-        'data_source': str(config.data_source),
         'nx': config.nx,
         'ny': config.ny,
         'nz': config.nz,
@@ -1060,9 +987,6 @@ def build_cache_config_signature(config: TrainingConfig, step: int | None = None
         'wl_range': config.wl_range,
         'logtau_values': tuple(float(x) for x in config.get_logtau_values().tolist()),
         'stokes_cont_indices': tuple(int(x) for x in (config.stokes_cont_indices or [0, 1, 2, 3])),
-        'stokes_ic_mode': str(config.stokes_ic_mode),
-        'stokes_fixed_ic': None if config.stokes_fixed_ic is None else float(config.stokes_fixed_ic),
-        'stokes_mult_factor': float(config.stokes_mult_factor),
         'lande_factor': float(config.lande_factor),
         'lsf_path': str(config.lsf_path),
         'lsf_sha256': file_content_hash(Path(config.data_path) / config.lsf_path),
@@ -1131,7 +1055,6 @@ def build_balanced_cache_signature(config: TrainingConfig, train_steps: list[int
     """
     return {
         "version": 2,
-        "data_source": str(config.data_source),
         "steps": [int(s) for s in sorted(train_steps)],
         "per_step_settings": {k: list(v) if isinstance(v, tuple) else v
                               for k, v in build_cache_config_signature(config).items()},
@@ -1153,9 +1076,6 @@ def build_balanced_cache_signature(config: TrainingConfig, train_steps: list[int
         "bz_balance_seed": int(config.bz_balance_seed),
         "logtau_values": [float(x) for x in config.get_logtau_values().tolist()],
         "stokes_cont_indices": [int(x) for x in (config.stokes_cont_indices or [0, 1, 2, 3])],
-        "stokes_ic_mode": str(config.stokes_ic_mode),
-        "stokes_fixed_ic": None if config.stokes_fixed_ic is None else float(config.stokes_fixed_ic),
-        "stokes_mult_factor": float(config.stokes_mult_factor),
         # The balanced cache stores the stacked model input, so its channels and their order.
         "stokes_channels": list(config.stokes_channels),
         **{k: list(v) if isinstance(v, tuple) else v for k, v in _temperature_approx_signature(config).items()},
@@ -1540,20 +1460,14 @@ def load_source_arrays(
 ) -> tuple[StokesData, dict[str, np.ndarray]] | None:
     """Read one step's raw profiles and atmosphere from the configured data source.
 
-    Both sources return the same contract: a :class:`StokesData` whose ``.data`` holds I, Q,
-    U, V on the fine synthesis grid (before LSF and resampling) and whose ``.mean_continuum``
-    is set, and ``{"T", "Vz", "Bz"}`` Quantities (K, km/s, G) of shape
-    ``(nx, ny, n_logtau)`` on :meth:`TrainingConfig.get_logtau_values`. The LSF, resampling,
-    spatial PSF and polarization map are applied by the caller
-    (:func:`degrade_training_stokes`).
-
-    * ``nicole_tau500``: ``stokes_<step>_nicole_tau500.npy`` (already normalized to the HSRA
-      continuum) and ``atmos_<step>_tau500.npz``; the file's log tau grid must equal the
-      configuration's. The velocity returned under ``"Vz"`` is the file's ``v_los``
-      (positive = redshift, the sign the profiles were synthesized with); a file without it
-      is refused.
-    * ``muram_legacy``: the raw MURaM cube remapped to Rosseland tau and the
-      ``stokes_<step>.npy`` cube with its continuum normalization.
+    Reads ``stokes_<step>_nicole_tau500.npy`` (normalized to the HSRA continuum) and
+    ``atmos_<step>_tau500.npz``, whose log tau grid must equal the configuration's. Returns
+    a :class:`StokesData` whose ``.data`` holds I, Q, U, V on the fine synthesis grid
+    (before LSF and resampling) and whose ``.mean_continuum`` is set, and ``{"T", "Vz",
+    "Bz"}`` Quantities (K, km/s, G) of shape ``(nx, ny, n_logtau)``. The velocity under
+    ``"Vz"`` is the file's ``v_los`` (positive = redshift, the sign the profiles were
+    synthesized with); a file without it is refused. The LSF, resampling, spatial PSF and
+    polarization map are applied by the caller (:func:`degrade_training_stokes`).
 
     Args:
         step: Simulation step.
@@ -1565,7 +1479,7 @@ def load_source_arrays(
 
     Raises:
         FileNotFoundError: If files are missing and not ignored.
-        ValueError: For a log tau grid mismatch or an unknown data source.
+        ValueError: For a log tau grid mismatch or a file without ``v_los``.
 
     Examples:
         >>> stokes, mhd = load_source_arrays(110, TrainingConfig())  # doctest: +SKIP
@@ -1574,109 +1488,62 @@ def load_source_arrays(
     """
     new_logtau = config.get_logtau_values()
 
-    if config.data_source == "muram_legacy":
-        mhd = MhdData(
-            data_path=config.data_path / "muram-simulation",
-            nx=config.nx, ny=config.ny, nz=config.nz
+    sim_dir = config.data_path / "muram-simulation"
+    stokes_path = sim_dir / f"stokes_{step}_nicole_tau500.npy"
+    atmos_path = sim_dir / f"atmos_{step}_tau500.npz"
+    if not stokes_path.exists() or not atmos_path.exists():
+        missing = stokes_path if not stokes_path.exists() else atmos_path
+        if ignore_missing_files:
+            print(f"  ⚠ Skipping step {step} because required files are missing: {missing}")
+            return None
+        raise FileNotFoundError(
+            f"Training data not found for step {step}: expected {stokes_path} and {atmos_path}"
         )
-        try:
-            mhd.load_step(step=step, z_max=config.z_max)
-        except FileNotFoundError as exc:
-            if ignore_missing_files:
-                print(f"  ⚠ Skipping step {step} because required files are missing: {exc}")
-                return None
-            raise
-        mhd.load_opacity_table(kappa_path=config.data_path / config.kappa_path)
-        mhd.compute_optical_depth(dz=config.dz_km * u.km)
-        mhd.remap_to_optical_depth(new_logtau, quantities=["T", "Vz", "Bz"])
 
-        stokes = StokesData(
-            data_dir=config.data_path / "muram-simulation/",
-            step=step,
-            wavelength_range=(6300.5, 6303.5),
-            wavelength_step=0.01
+    atmos = np.load(atmos_path)
+    saved_logtau = np.round(np.asarray(atmos["logtau"], dtype=np.float32), 6)
+    if saved_logtau.shape != new_logtau.shape or not np.allclose(saved_logtau, new_logtau, atol=1e-6):
+        raise ValueError(
+            f"atmos_{step}_tau500.npz was generated on a different log(tau) grid than the "
+            f"active config. Saved: {saved_logtau.tolist()} | Requested: {new_logtau.tolist()}. "
+            "Set logtau_min=-3.0, logtau_max=1.4, logtau_step=0.1 (the tau500-generation grid) "
+            "to use this data source."
         )
-        try:
-            stokes.load_stokes()
-        except FileNotFoundError as exc:
-            if ignore_missing_files:
-                print(f"  ⚠ Skipping step {step} because required files are missing: {exc}")
-                return None
-            raise
-        stokes_cont_indices = config.stokes_cont_indices or [0, 1, 2, 3]
-        if config.stokes_ic_mode == "fixed_global":
-            if config.stokes_fixed_ic is None:
-                raise ValueError("stokes_fixed_ic must be set for fixed_global mode")
-            fixed_ic = float(config.stokes_fixed_ic)
-        else:
-            fixed_ic = None
-        stokes.continuum_normalization(cont_indices=stokes_cont_indices, fixed_ic=fixed_ic)
-        if config.stokes_mult_factor != 1.0:
-            stokes.data["I"] = stokes.data["I"] * config.stokes_mult_factor
-            stokes.data["V"] = stokes.data["V"] * config.stokes_mult_factor
 
-        return stokes, mhd.od_data
-
-    elif config.data_source == "nicole_tau500":
-        sim_dir = config.data_path / "muram-simulation"
-        stokes_path = sim_dir / f"stokes_{step}_nicole_tau500.npy"
-        atmos_path = sim_dir / f"atmos_{step}_tau500.npz"
-        if not stokes_path.exists() or not atmos_path.exists():
-            missing = stokes_path if not stokes_path.exists() else atmos_path
-            if ignore_missing_files:
-                print(f"  ⚠ Skipping step {step} because required files are missing: {missing}")
-                return None
-            raise FileNotFoundError(
-                f"nicole_tau500 data not found for step {step}: expected {stokes_path} and {atmos_path}"
-            )
-
-        atmos = np.load(atmos_path)
-        saved_logtau = np.round(np.asarray(atmos["logtau"], dtype=np.float32), 6)
-        if saved_logtau.shape != new_logtau.shape or not np.allclose(saved_logtau, new_logtau, atol=1e-6):
-            raise ValueError(
-                f"atmos_{step}_tau500.npz was generated on a different log(tau) grid than the "
-                f"active config. Saved: {saved_logtau.tolist()} | Requested: {new_logtau.tolist()}. "
-                "Set logtau_min=-3.0, logtau_max=1.4, logtau_step=0.1 (the tau500-generation grid) "
-                "to use this data source."
-            )
-
-        if VELOCITY_TARGET not in atmos.files:
-            raise ValueError(
-                f"Step {step}: {atmos_path.name} has no v_los, Bx or By; regenerate it with "
-                "tools/generate_tau500_stokes.sh."
-            )
-        mhd_data = {
-            "T": np.asarray(atmos["T"], dtype=np.float64) * u.K,
-            # The velocity target uses the sign NICOLE synthesized the profiles with:
-            # v_los = -Vz (positive = redshift, as NICOLE and SPINOR). The key stays "Vz"
-            # for the normalizer, model and analysis.
-            "Vz": np.asarray(atmos[VELOCITY_TARGET],
-                             dtype=np.float64) * u.km / u.s,
-            "Bz": np.asarray(atmos["Bz"], dtype=np.float64) * u.G,
-        }
-
-        # Stokes cube is (nx, ny, nwl, 4) = I,Q,U,V, already NICOLE-normalized
-        # (Continuum reference=1) -- fixed_ic / stokes_mult_factor do not apply.
-        stokes_cube = np.load(stokes_path)
-        stokes = StokesData(
-            data_dir=sim_dir,
-            step=step,
-            wavelength_range=(6300.5, 6303.5),
-            wavelength_step=0.01,
+    if VELOCITY_TARGET not in atmos.files:
+        raise ValueError(
+            f"Step {step}: {atmos_path.name} has no v_los, Bx or By; regenerate it with "
+            "tools/generate_tau500_stokes.sh."
         )
-        stokes.data = {
-            "I": stokes_cube[:, :, :, 0],
-            "Q": stokes_cube[:, :, :, 1],
-            "U": stokes_cube[:, :, :, 2],
-            "V": stokes_cube[:, :, :, 3],
-        }
-        stokes.nx, stokes.ny, stokes.nwl = stokes.data["I"].shape
-        stokes_cont_indices = config.stokes_cont_indices or [0, 1, 2, 3]
-        stokes.mean_continuum = stokes.data["I"][:, :, stokes_cont_indices].mean(axis=2)
+    mhd_data = {
+        "T": np.asarray(atmos["T"], dtype=np.float64) * u.K,
+        # The velocity target uses the sign NICOLE synthesized the profiles with:
+        # v_los = -Vz (positive = redshift, as NICOLE and SPINOR). The key stays "Vz"
+        # for the normalizer, model and analysis.
+        "Vz": np.asarray(atmos[VELOCITY_TARGET],
+                         dtype=np.float64) * u.km / u.s,
+        "Bz": np.asarray(atmos["Bz"], dtype=np.float64) * u.G,
+    }
 
-        return stokes, mhd_data
+    # Stokes cube is (nx, ny, nwl, 4) = I, Q, U, V, normalized by NICOLE (Continuum reference=1).
+    stokes_cube = np.load(stokes_path)
+    stokes = StokesData(
+        data_dir=sim_dir,
+        step=step,
+        wavelength_range=(6300.5, 6303.5),
+        wavelength_step=0.01,
+    )
+    stokes.data = {
+        "I": stokes_cube[:, :, :, 0],
+        "Q": stokes_cube[:, :, :, 1],
+        "U": stokes_cube[:, :, :, 2],
+        "V": stokes_cube[:, :, :, 3],
+    }
+    stokes.nx, stokes.ny, stokes.nwl = stokes.data["I"].shape
+    stokes_cont_indices = config.stokes_cont_indices or [0, 1, 2, 3]
+    stokes.mean_continuum = stokes.data["I"][:, :, stokes_cont_indices].mean(axis=2)
 
-    raise ValueError(f"Unknown data_source: {config.data_source!r}")
+    return stokes, mhd_data
 
 
 def load_and_prepare_step(
@@ -1735,26 +1602,8 @@ def load_and_prepare_step(
     region_sampling_info = None
     bz_balance_info = None
 
-    # Try to load from cache (strict first, then relaxed hash fallback). The relaxed fallback
-    # accepts any cache of the step, so it is limited to muram_legacy with per-step I_c; for
-    # nicole_tau500 (always per_step) it would serve physics approximations (e.g. `temp`)
-    # computed with other settings.
-    allow_relaxed_cache_fallback = (
-        config.data_source == "muram_legacy"
-        and config.stokes_ic_mode == "per_step"
-        and config.stokes_fixed_ic is None
-    )
-
     if cache is not None:
-        exact_hit = cache.exists(step, config_hash, logtau_values=new_logtau)
-        relaxed_hit = False
-        if not exact_hit and allow_relaxed_cache_fallback:
-            try:
-                relaxed_hit = cache.exists(step, None, logtau_values=new_logtau)
-            except Exception:
-                relaxed_hit = False
-
-        if exact_hit or relaxed_hit:
+        if cache.exists(step, config_hash, logtau_values=new_logtau):
             try:
                 stokes_cached, mhd_cached, approx_cached = cache.load_raw(step=step, verbose=True)
                 required_keys = {"blos", "vlos", "temp"}
@@ -1988,7 +1837,6 @@ def load_and_prepare_step(
             None if config.temp_continuum_wavelength is None
             else config.temp_continuum_wavelength * u.Angstrom
         ),
-        hsra_normalized=(config.data_source == "nicole_tau500"),
     ).value  # (nx, ny)
     
     approx_data = {
@@ -3155,9 +3003,9 @@ def prepare_modest_epoch_snapshot(
 ) -> dict[str, object]:
     """Load and normalize one MODEST scene once, for the per-epoch MODEST metrics and plots.
 
-    The model input is built as in the analysis (``ModestData.load_all``, downsampled or
-    upsampled), divided by its continuum only if it looks un-normalized, and normalized with
-    the Stokes statistics. SPINOR's T, v_LOS and B_LOS at its three nodes are the reference.
+    The model input is built as in the analysis (``ModestData.load_all``: the observed cube
+    rescaled to the quiet Sun) and normalized with the Stokes statistics. SPINOR's T, v_LOS
+    and B_LOS at its three nodes are the reference.
 
     Args:
         config: The training configuration (MODEST settings).
@@ -3170,10 +3018,7 @@ def prepare_modest_epoch_snapshot(
     Examples:
         >>> snap = prepare_modest_epoch_snapshot(cfg, stokes_norm)  # doctest: +SKIP
     """
-    modest = ModestData(
-        circular_polarization_threshold=config.modest_polarization_threshold,
-        stokes_v_multiplier=config.modest_stokes_v_multiplier,
-    )
+    modest = ModestData(circular_polarization_threshold=config.modest_polarization_threshold)
     modest_cache = ModestDataCache(cache_dir=config.modest_cache_dir)
 
     print(f"MODEST cache directory: {config.modest_cache_dir}")
@@ -3182,15 +3027,12 @@ def prepare_modest_epoch_snapshot(
     modest_cache.print_cache_info()
 
     region_bounds = tuple(config.modest_crop_bounds) if config.modest_crop_bounds is not None else None
-    prediction_input_mode = "downsampled" if config.modest_downsample_prediction_input else "upsampled"
     modest_data = modest.load_all(
         region_bounds=region_bounds,
         apply_mask=config.modest_polarization_mask,
         cache=modest_cache,
         use_cache=not config.no_modest_cache,
-        prediction_input_mode=prediction_input_mode,
     )
-    print(f"MODEST prediction input mode: {prediction_input_mode}")
 
     modest_logtau = list(
         modest_data.get("tau_values", sorted(modest_data["spinor_atm"]["T"].keys()))
@@ -3202,18 +3044,9 @@ def prepare_modest_epoch_snapshot(
         "Bz": np.stack([modest_data["spinor_atm"]["Blos"][t] for t in modest_logtau], axis=-1).astype(np.float32),
     }
 
-    prediction_stokes = modest_data.get("prediction_stokes", modest_data["smoothed_stokes"])
+    prediction_stokes = modest_data["prediction_stokes"]
     pred_nx, pred_ny = prediction_stokes["I"].shape[:2]
-    cont_indices = [0, 1, 2, 3]
-    I_c_modest = float(np.nanmean(prediction_stokes["I"][:, :, cont_indices]))
-    if np.isfinite(I_c_modest) and I_c_modest > 10.0:
-        print(f"MODEST continuum appears unnormalized (I_c={I_c_modest:.6e}); applying I/I_c scaling.")
-        stokes_for_norm = {k: v / I_c_modest for k, v in prediction_stokes.items()}
-    else:
-        print(f"MODEST continuum appears already normalized (I_c={I_c_modest:.6e}); skipping extra I/I_c scaling.")
-        stokes_for_norm = prediction_stokes
-
-    norm_stokes = stokes_normalizer.transform(stokes_for_norm)
+    norm_stokes = stokes_normalizer.transform(prediction_stokes)
     stokes_input = stack_model_input(norm_stokes, config.stokes_channels)
 
     return {
@@ -3720,7 +3553,6 @@ def train_pinn_model(config: TrainingConfig):
     print(f"MODEST epoch plots: {config.enable_modest_epoch_plots}")
     if config.enable_modest_epoch_plots:
         print(f"MODEST cache dir: {config.modest_cache_dir} (enabled={not config.no_modest_cache})")
-        print(f"MODEST prediction input mode: {'downsampled' if config.modest_downsample_prediction_input else 'upsampled'}")
         print(f"MODEST polarization mask: {config.modest_polarization_mask} (thr={config.modest_polarization_threshold})")
         print(f"MODEST crop bounds: {config.modest_crop_bounds}")
         print(f"MODEST epoch ODs: {config.modest_epoch_plot_ods}")
@@ -4048,13 +3880,6 @@ def train_pinn_model(config: TrainingConfig):
 def main():
     """Command-line entry point: build a configuration from a file and flags, then train.
 
-    Note:
-        ``data_source`` and ``stokes_ic_mode`` are set after the configuration is built, so
-        ``__post_init__`` does not re-run for them: the default ``--stokes-ic-mode
-        fixed_global`` replaces the ``per_step`` mode forced for ``nicole_tau500``. The NICOLE
-        loader ignores that mode, so only the cache signature differs from
-        ``ablation_study.py``'s.
-
     Examples:
         Resume a run for 50 more epochs::
 
@@ -4068,15 +3893,6 @@ def main():
     parser.add_argument('--lr', type=float, help='Learning rate (overrides config)')
     parser.add_argument('--c1-filters', type=int, default=None,
                        help='Number of filters in first conv layer (overrides config)')
-    parser.add_argument('--stokes-ic-mode', '--stokes_ic_mode', dest='stokes_ic_mode',
-                       type=str, choices=['per_step', 'fixed_global'], default='fixed_global',
-                       help='Continuum normalization mode for Stokes data')
-    parser.add_argument('--stokes-mult-factor', '--stokes_mult_factor', dest='stokes_mult_factor',
-                       type=float, default=1.0,
-                       help='Scalar multiplier applied to normalized Stokes I and V before training')
-    parser.add_argument('--data-source', '--data_source', dest='data_source',
-                       type=str, choices=['muram_legacy', 'nicole_tau500'], default='nicole_tau500',
-                       help='Training data source (default: nicole_tau500)')
     parser.add_argument('--wfa-gate-mode', '--wfa_gate_mode', dest='wfa_gate_mode',
                        type=str, choices=['off', 'threshold', 'plateau'], default=None,
                        help='Train-time WFA activation gate mode')
@@ -4099,7 +3915,7 @@ def main():
     parser.add_argument('--cache-dir', '--cache_dir', type=str,
                        default=None,
                        help='Directory for cached data (or set MURAM_CACHE_DIR). Defaults to the '
-                            'standard .muram_cache dir, suffixed with the data source for non-legacy sources.')
+                            'standard .muram_cache dir.')
     parser.add_argument('--clear-cache', action='store_true',
                        help='Clear cache before training')
     parser.add_argument('--balanced-cache', '--balanced_cache', dest='use_balanced_cache', action='store_true',
@@ -4107,7 +3923,7 @@ def main():
     parser.add_argument('--balanced-cache-dir', '--balanced_cache_dir', dest='balanced_cache_dir', type=str,
                        default=None,
                        help='Directory for balanced training cache (or set MURAM_BALANCED_CACHE_DIR). '
-                            'Defaults to the standard dir, suffixed with the data source for non-legacy sources.')
+                            'Defaults to the standard .muram_balanced_cache dir.')
     parser.add_argument('--clear-balanced-cache', '--clear_balanced_cache', dest='clear_balanced_cache', action='store_true',
                        help='Clear balanced training cache before training')
     parser.add_argument('--balanced-cache-strategy', '--balanced_cache_strategy', dest='balanced_cache_strategy',
@@ -4149,23 +3965,12 @@ def main():
                        help='Disable MODEST cache usage for per-epoch diagnostics')
     parser.add_argument('--clear-modest-cache', '--clear_modest_cache', dest='clear_modest_cache', action='store_true',
                        help='Clear MODEST cache before preparing per-epoch snapshot')
-    modest_input_group = parser.add_mutually_exclusive_group()
-    modest_input_group.add_argument('--modest-downsample-prediction-input', '--modest_downsample_prediction_input',
-                       dest='modest_downsample_prediction_input', action='store_true',
-                       help='Use downsampled MODEST prediction input for per-epoch diagnostics')
-    modest_input_group.add_argument('--modest-upsample-prediction-input', '--modest_upsample_prediction_input',
-                       dest='modest_downsample_prediction_input', action='store_false',
-                       help='Use upsampled MODEST prediction input for per-epoch diagnostics')
-    parser.set_defaults(modest_downsample_prediction_input=None)
     parser.add_argument('--modest-polarization-mask', '--modest_polarization_mask', dest='modest_polarization_mask',
                        action='store_true',
                        help='Apply circular polarization mask to MODEST snapshot for diagnostics')
     parser.add_argument('--modest-polarization-threshold', '--modest_polarization_threshold',
                        dest='modest_polarization_threshold', type=float, default=None,
                        help='Circular polarization threshold for MODEST mask')
-    parser.add_argument('--modest-stokes-v-multiplier', '--modest_stokes_v_multiplier',
-                       dest='modest_stokes_v_multiplier', type=float, default=None,
-                       help='Scale factor applied to MODEST Stokes V (default: -1.0 to match MURaM polarity)')
     parser.add_argument('--modest-crop-bounds', '--modest_crop_bounds', dest='modest_crop_bounds',
                        nargs=4, type=int, default=None,
                        metavar=('Y_MIN', 'Y_MAX', 'X_MIN', 'X_MAX'),
@@ -4249,17 +4054,6 @@ def main():
         config.learning_rate = args.lr
     if args.c1_filters is not None:
         config.c1_filters = args.c1_filters
-    config.stokes_ic_mode = args.stokes_ic_mode
-    config.stokes_mult_factor = args.stokes_mult_factor
-    config.data_source = args.data_source
-    if config.stokes_ic_mode == 'fixed_global' and config.stokes_fixed_ic is None:
-        ic_stats_path = Path(config.data_path) / "normalization_stats" / "ic_reference_stats.json"
-        if ic_stats_path.exists():
-            with open(ic_stats_path, "r", encoding="utf-8") as f:
-                ic_payload = json.load(f)
-            fixed_ic = ic_payload.get("fixed_ic")
-            if fixed_ic is not None:
-                config.stokes_fixed_ic = float(fixed_ic)
     if args.wfa_gate_mode is not None:
         config.wfa_gate_mode = args.wfa_gate_mode
     if args.wfa_gate_threshold is not None:
@@ -4271,28 +4065,10 @@ def main():
     if args.wfa_gate_warmup_epochs is not None:
         config.wfa_gate_warmup_epochs = args.wfa_gate_warmup_epochs
     
-    # Non-legacy sources get isolated cache dirs and normalizer-stats paths by
-    # default, mirroring TrainingConfig.__post_init__ (which already ran with
-    # data_source='muram_legacy' before the override above).
-    default_cache_dir = "/scratchsan/observatorio/juagudeloo/MUISCA/.muram_cache"
-    default_balanced_cache_dir = "/scratchsan/observatorio/juagudeloo/MUISCA/.muram_balanced_cache"
     if args.cache_dir is None:
-        args.cache_dir = os.environ.get(
-            "MURAM_CACHE_DIR",
-            default_cache_dir if args.data_source == "muram_legacy" else f"{default_cache_dir}_{args.data_source}",
-        )
+        args.cache_dir = config.cache_dir
     if args.balanced_cache_dir is None:
-        args.balanced_cache_dir = os.environ.get(
-            "MURAM_BALANCED_CACHE_DIR",
-            default_balanced_cache_dir if args.data_source == "muram_legacy" else f"{default_balanced_cache_dir}_{args.data_source}",
-        )
-    if args.data_source != "muram_legacy":
-        default_mhd_norm_path = "normalization_stats/mhd_normalization.json"
-        default_stokes_norm_path = "normalization_stats/stokes_normalization.json"
-        if config.mhd_normalizer_path == default_mhd_norm_path:
-            config.mhd_normalizer_path = f"normalization_stats/{args.data_source}/mhd_normalization.json"
-        if config.stokes_normalizer_path == default_stokes_norm_path:
-            config.stokes_normalizer_path = f"normalization_stats/{args.data_source}/stokes_normalization.json"
+        args.balanced_cache_dir = config.balanced_cache_dir
 
     # Apply cache CLI overrides
     config.use_cache = not args.no_cache
@@ -4322,13 +4098,9 @@ def main():
     config.modest_cache_dir = str(Path(args.modest_cache_dir).expanduser().resolve())
     config.no_modest_cache = args.no_modest_cache
     config.clear_modest_cache = args.clear_modest_cache
-    if args.modest_downsample_prediction_input is not None:
-        config.modest_downsample_prediction_input = args.modest_downsample_prediction_input
     config.modest_polarization_mask = args.modest_polarization_mask
     if args.modest_polarization_threshold is not None:
         config.modest_polarization_threshold = args.modest_polarization_threshold
-    if args.modest_stokes_v_multiplier is not None:
-        config.modest_stokes_v_multiplier = args.modest_stokes_v_multiplier
     if args.modest_crop_bounds is not None:
         config.modest_crop_bounds = tuple(args.modest_crop_bounds)
     if args.modest_epoch_plot_ods is not None:

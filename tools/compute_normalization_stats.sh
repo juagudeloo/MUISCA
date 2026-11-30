@@ -32,57 +32,40 @@ cd "${MUISCA_ROOT}" || exit 1
 # NORMALIZATION STATS CONFIGURATION
 # ==============================================================================
 
-# 'nicole_tau500' (current default/method) or 'muram_legacy'
-DATA_SOURCE="nicole_tau500"
-
 # Explicit step list -- overrides MIN_STEP/MAX_STEP scanning below. Leave
-# empty (STEPS=()) to fall back to scanning MIN_STEP..MAX_STEP instead (e.g.
-# for a muram_legacy full-range run).
-# Training steps only. 198 is the held-out OOD test step (ablation_study.py), so fitting
-# normalization on it would leak test data into the preprocessing the model learns in.
-STEPS=(110 120 130)
+# empty (STEPS=()) to scan MIN_STEP..MAX_STEP instead.
+# Training steps only: fitting the statistics on the validation (150) or test (198) steps
+# would leak them into the preprocessing the model learns in.
+STEPS=(110 120 130 140)
 MIN_STEP=60
 MAX_STEP=200
 SAVE_INTERVAL=20
 
 USE_CACHE=true
-# Leave empty to use compute_normalization_stats.py's own data-source-aware
-# default (.muram_cache_nicole_tau500 for nicole_tau500, .muram_cache for
-# muram_legacy) -- only set this to force a specific directory.
+# Leave empty to use compute_normalization_stats.py's default (.muram_cache).
 CACHE_DIR=""
 
-# Start from zero (wipes only DATA_SOURCE's own normalization_stats subdir)
+# Start from zero (wipes the previous normalization_stats outputs)
 CLEAN_START=true
 PURGE_CACHE=false
 
-# Resume (optional; muram_legacy only -- disabled for fixed_global Ic mode)
+# Resume (optional)
 USE_RESUME=false
 RESUME_FROM=""
 
 # Optical depth grid: leave USE_EXPLICIT_LOGTAU=false and LOGTAU_MIN/MAX
-# empty to use compute_normalization_stats.py's own default, which matches
-# the tau500 generation grid (45 levels, -3.0 to 1.4) for nicole_tau500.
-# If DATA_SOURCE=muram_legacy, set these explicitly (e.g. -2.0/0.0/0.1):
-# the default does not match its grid.
+# empty to use the training grid (45 levels, -3.0 to 1.4).
 USE_EXPLICIT_LOGTAU=false
 LOGTAU_VALUES=()
 LOGTAU_MIN=""
 LOGTAU_MAX=""
 LOGTAU_STEP=""
 
-# Stokes continuum normalization policy (muram_legacy only -- ignored for
-# nicole_tau500, which is already continuum-normalized by NICOLE)
-STOKES_IC_MODE="fixed_global"
-IC_START_STEP=70
-IC_END_STEP=80
-IC_CONT_INDICES=(0 1 2 3)
-
 # ==============================================================================
 # RUN
 # ==============================================================================
 
 CMD=(python3 "${MUISCA_ROOT}/scripts/compute_normalization_stats.py"
-    --data-source "${DATA_SOURCE}"
     --save_interval "${SAVE_INTERVAL}"
 )
 
@@ -109,13 +92,6 @@ if [ "${USE_EXPLICIT_LOGTAU}" = true ]; then
 elif [ -n "${LOGTAU_MIN}" ] && [ -n "${LOGTAU_MAX}" ] && [ -n "${LOGTAU_STEP}" ]; then
     CMD+=(--logtau_min "${LOGTAU_MIN}" --logtau_max "${LOGTAU_MAX}" --logtau_step "${LOGTAU_STEP}")
 fi
-
-CMD+=(
-    --stokes_ic_mode "${STOKES_IC_MODE}"
-    --ic_start_step "${IC_START_STEP}"
-    --ic_end_step "${IC_END_STEP}"
-    --ic_cont_indices "${IC_CONT_INDICES[@]}"
-)
 
 if [ "${CLEAN_START}" = true ]; then
     CMD+=(--clean_start)

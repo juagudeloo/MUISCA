@@ -1598,7 +1598,6 @@ def run_single_experiment(
             'lambda_wfa': config.lambda_wfa,
             'lambda_doppler': config.lambda_doppler,
             'lambda_temp': config.lambda_temp,
-            'stokes_mult_factor': config.stokes_mult_factor,
             'wfa_gate_mode': config.wfa_gate_mode,
             'wfa_gate_threshold': config.wfa_gate_threshold,
             'wfa_gate_patience': config.wfa_gate_patience,
@@ -1781,11 +1780,6 @@ def run_single_experiment(
             stokes_normalizer=stokes_normalizer,
         )
         print("  ✓ MODEST test snapshot prepared")
-    except KeyError as e:
-        # MODEST has no Q and U, so a model fed Q or U cannot run on it.
-        print(f"  ⚠ MODEST test snapshot SKIPPED: {e} This run will have no per-epoch MODEST "
-              "metrics or plots.")
-        modest_snapshot = None
     except Exception as e:
         print(f"  ⚠ Failed to prepare MODEST test snapshot: {e}")
         modest_snapshot = None
@@ -2173,7 +2167,6 @@ def run_single_experiment(
             'lambda_wfa': config.lambda_wfa,
             'lambda_doppler': config.lambda_doppler,
             'lambda_temp': config.lambda_temp,
-            'stokes_mult_factor': config.stokes_mult_factor,
             'wfa_gate_mode': config.wfa_gate_mode,
             'wfa_gate_threshold': config.wfa_gate_threshold,
             'wfa_gate_patience': config.wfa_gate_patience,
@@ -2224,9 +2217,6 @@ def main():
     # Model architecture
     parser.add_argument('--c1-filters', '--c1_filter', dest='c1_filters', type=int, default=16,
                        help='Number of filters in first conv layer (default: 16)')
-    parser.add_argument('--stokes-mult-factor', '--stokes_mult_factor', dest='stokes_mult_factor',
-                       type=float, default=1.0,
-                       help='Scalar multiplier applied to normalized Stokes I and V before training')
     
     # Lambda values for physics terms
     parser.add_argument('--lambda_wfa', type=float, nargs='+', default=[0.01],
@@ -2274,14 +2264,7 @@ def main():
                        default=['all'],
                        help='Which experiments to run (default: all)')
     
-    parser.add_argument('--data-source', '--data_source', dest='data_source',
-                       type=str, choices=['muram_legacy', 'nicole_tau500'], default='nicole_tau500',
-                       help='Training data source (default: nicole_tau500)')
-
     # Cache-related arguments
-    parser.add_argument('--stokes-ic-mode', '--stokes_ic_mode', dest='stokes_ic_mode',
-                       type=str, choices=['per_step', 'fixed_global'], default='fixed_global',
-                       help='Continuum normalization mode for Stokes data')
     parser.add_argument('--spatial-psf', '--spatial_psf', dest='spatial_psf', type=int, choices=[0, 1],
                        default=1,
                        help='Blur the training profiles with the Hinode spatial PSF (default 1)')
@@ -2296,13 +2279,13 @@ def main():
                        help='Disable data caching')
     parser.add_argument('--cache-dir', '--cache_dir', dest='cache_dir', type=str, default=None,
                        help='Directory for cached MURaM data (or set MURAM_CACHE_DIR). Defaults to '
-                            'the standard cache dir, suffixed with the data source for non-legacy sources.')
+                            'the standard .muram_cache dir.')
     parser.add_argument('--balanced-cache', '--balanced_cache', dest='use_balanced_cache', action='store_true',
                        help='Enable post-balancing train-data cache')
     parser.add_argument('--balanced-cache-dir', '--balanced_cache_dir', dest='balanced_cache_dir', type=str,
                        default=None,
                        help='Directory for balanced training cache (or set MURAM_BALANCED_CACHE_DIR). '
-                            'Defaults to the standard dir, suffixed with the data source for non-legacy sources.')
+                            'Defaults to the standard .muram_balanced_cache dir.')
     parser.add_argument('--clear-balanced-cache', '--clear_balanced_cache', dest='clear_balanced_cache', action='store_true',
                        help='Clear balanced training cache before running experiments')
     parser.add_argument('--balanced-cache-strategy', '--balanced_cache_strategy', dest='balanced_cache_strategy',
@@ -2443,14 +2426,6 @@ def main():
                        help='Disable MODEST cache usage for per-epoch diagnostics')
     parser.add_argument('--clear-modest-cache', '--clear_modest_cache', dest='clear_modest_cache', action='store_true',
                        help='Clear MODEST cache before preparing per-epoch snapshot')
-    modest_input_group = parser.add_mutually_exclusive_group()
-    modest_input_group.add_argument('--modest-downsample-prediction-input', '--modest_downsample_prediction_input',
-                       dest='modest_downsample_prediction_input', action='store_true',
-                       help='Use downsampled MODEST prediction input for per-epoch diagnostics (pixel-by-pixel)')
-    modest_input_group.add_argument('--modest-upsample-prediction-input', '--modest_upsample_prediction_input',
-                       dest='modest_downsample_prediction_input', action='store_false',
-                       help='Use upsampled MODEST prediction input for per-epoch diagnostics')
-    parser.set_defaults(modest_downsample_prediction_input=True)
     parser.add_argument('--modest-polarization-mask', '--modest_polarization_mask', dest='modest_polarization_mask',
                        action='store_true',
                        help='Apply circular polarization mask to MODEST snapshot for diagnostics')
@@ -2512,24 +2487,11 @@ def main():
                 f"Requested: {target_logtau}. Grid: {resolved_logtau.tolist()}"
             )
         args.bz_balance_tau_idx = int(match_idx[0])
-    default_cache_dir = os.environ.get(
-        'MURAM_CACHE_DIR',
-        '/scratchsan/observatorio/juagudeloo/Tesis_maestria_OAN/.muram_cache'
-    )
-    default_balanced_cache_dir = os.environ.get(
-        'MURAM_BALANCED_CACHE_DIR',
-        '/scratchsan/observatorio/juagudeloo/Tesis_maestria_OAN/.muram_balanced_cache'
-    )
     if args.cache_dir is None:
-        args.cache_dir = (
-            default_cache_dir if args.data_source == 'muram_legacy'
-            else f'{default_cache_dir}_{args.data_source}'
-        )
+        args.cache_dir = os.environ.get('MURAM_CACHE_DIR', '/scratchsan/observatorio/juagudeloo/MUISCA/.muram_cache')
     if args.balanced_cache_dir is None:
-        args.balanced_cache_dir = (
-            default_balanced_cache_dir if args.data_source == 'muram_legacy'
-            else f'{default_balanced_cache_dir}_{args.data_source}'
-        )
+        args.balanced_cache_dir = os.environ.get(
+            'MURAM_BALANCED_CACHE_DIR', '/scratchsan/observatorio/juagudeloo/MUISCA/.muram_balanced_cache')
     args.cache_dir = str(Path(args.cache_dir).expanduser().resolve())
     args.balanced_cache_dir = str(Path(args.balanced_cache_dir).expanduser().resolve())
     args.modest_cache_dir = str(Path(args.modest_cache_dir).expanduser().resolve())
@@ -2543,12 +2505,7 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     test_steps = list(range(198, 201))
     
-    # Load normalizers (non-legacy sources use an isolated normalization_stats subdir,
-    # mirroring TrainingConfig.__post_init__'s default mhd/stokes_normalizer_path)
-    norm_dir = (
-        data_path / "normalization_stats" if args.data_source == "muram_legacy"
-        else data_path / "normalization_stats" / args.data_source
-    )
+    norm_dir = data_path / "normalization_stats"
     print(f"Loading normalizers from {norm_dir}...")
     mhd_normalizer = MhdNormalizer()
     mhd_normalizer.load(norm_dir / "mhd_normalization.json")
@@ -2566,9 +2523,6 @@ def main():
     print(f"Lambda WFA:         {args.lambda_wfa}")
     print(f"Lambda Doppler:     {args.lambda_doppler}")
     print(f"Lambda Temperature: {args.lambda_temp}")
-    print(f"Stokes mult factor: {args.stokes_mult_factor}")
-    print(f"Stokes I_c mode:    {args.stokes_ic_mode}")
-    print(f"MODEST pred input:  {'downsampled' if args.modest_downsample_prediction_input else 'upsampled'}")
     print(f"Physics gate mode:      {args.wfa_gate_mode}")
     if args.wfa_gate_mode == 'threshold':
         print(f"Physics gate threshold: {args.wfa_gate_threshold}")
@@ -2626,7 +2580,6 @@ def main():
         modest_cache_dir=args.modest_cache_dir,
         no_modest_cache=args.no_modest_cache,
         clear_modest_cache=args.clear_modest_cache,
-        modest_downsample_prediction_input=args.modest_downsample_prediction_input,
         modest_polarization_mask=args.modest_polarization_mask,
         modest_polarization_threshold=args.modest_polarization_threshold,
         modest_crop_bounds=args.modest_crop_bounds,
@@ -2680,9 +2633,6 @@ def main():
             bz_balance_seed=args.bz_balance_seed,
             seed=args.seed,
             c1_filters=args.c1_filters,
-            stokes_mult_factor=args.stokes_mult_factor,
-            stokes_ic_mode=args.stokes_ic_mode,
-            data_source=args.data_source,
             spatial_psf=bool(args.spatial_psf),
             hinode_noise=float(args.hinode_noise),
             stokes_channels=tuple(args.stokes_channels),
@@ -2794,7 +2744,6 @@ def main():
 
     with mlflow.start_run(run_name=f"{args.experiment_name}-ablation"):
         mlflow.set_tags({
-            "data_source": args.data_source,
             "variations": ",".join(experiments_to_run),
             "slurm_job_id": os.environ.get("SLURM_JOB_ID", "local"),
         })

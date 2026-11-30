@@ -52,19 +52,10 @@ POLARIZATION_MASK="0"                   # 1 => --polarization-mask
 POLARIZATION_THRESHOLD="1e-2"
 MODEST_CACHE_DIR="/scratchsan/observatorio/juagudeloo/MUISCA/.modest_cache"
 CLEAR_MODEST_CACHE="0"                  # 1 => --clear-modest-cache
-DOWNSAMPLE_PREDICTION_INPUT="0"         # 1 => --downsample-prediction-input
 MODEST_STOKES_SHIFT_POSITIONS="0.0"
 MODEST_STOKES_I_SCALE="1.0"
 MODEST_STOKES_V_SCALE="1.0"
 MODEST_STOKES_INVERT_DIRECTION="0"      # 1 => --modest-stokes-invert-direction
-MODEST_PRED_MHD_INVERT_SIGN="0"         # 1 => invert BOTH predicted Vz and Bz (legacy combined switch)
-# Per-parameter overrides. The velocity and field sign conventions are independent -- the
-# Doppler direction and the circular-polarization handedness need not disagree with the
-# reference in the same way -- so flipping both together forces a choice that is wrong for
-# one of them whenever only one needs it. Use "" to follow MODEST_PRED_MHD_INVERT_SIGN,
-# "1" to invert this parameter, "0" to keep its sign regardless.
-MODEST_PRED_VLOS_INVERT_SIGN=""          # "" | 0 | 1
-MODEST_PRED_BLOS_INVERT_SIGN=""          # "" | 0 | 1
 
 # Temperature calibration args (MODEST only)
 TEMP_CALIBRATION_MODE="off"             # off | apply_fit (bias-only: per-tau b, fixed a=1)
@@ -86,14 +77,10 @@ Options:
   --experiment-root NAME    Experiment folder under output/experiments (default from script variable)
   --modest-cache-dir PATH   MODEST cache directory
   --clear-modest-cache 0|1  Clear MODEST cache before run (default: 0)
-  --downsample-prediction-input 0|1  MODEST: downsample prediction Stokes to native grid
   --modest-stokes-shift-positions VALUE  MODEST: shift Stokes profiles by sample positions
   --modest-stokes-i-scale VALUE  MODEST: multiplicative factor for Stokes I
   --modest-stokes-v-scale VALUE  MODEST: multiplicative factor for Stokes V
   --modest-stokes-invert-direction 0|1  MODEST: invert spectral direction before optional shift/scale
-  --modest-pred-mhd-invert-sign 0|1  MODEST: invert BOTH predicted V_LOS and B_LOS signs
-  --modest-pred-vlos-invert-sign 0|1 MODEST: invert only V_LOS (overrides the combined flag)
-  --modest-pred-blos-invert-sign 0|1 MODEST: invert only B_LOS (overrides the combined flag)
   --temp-calibration-mode off|apply_fit  MODEST: calibration mode; apply_fit is bias-only (a=1)
   --temp-calibration-dir PATH   MODEST: shared dir to store/load calibration JSON
   --temp-calibration-min-samples N   MODEST: min samples to fit per-tau bias (default: 500)
@@ -155,10 +142,6 @@ while [[ $# -gt 0 ]]; do
       CLEAR_MODEST_CACHE="${2:-}"
       shift 2
       ;;
-    --downsample-prediction-input)
-      DOWNSAMPLE_PREDICTION_INPUT="${2:-}"
-      shift 2
-      ;;
     --modest-stokes-shift-positions)
       MODEST_STOKES_SHIFT_POSITIONS="${2:-}"
       shift 2
@@ -173,18 +156,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --modest-stokes-invert-direction)
       MODEST_STOKES_INVERT_DIRECTION="${2:-}"
-      shift 2
-      ;;
-    --modest-pred-mhd-invert-sign)
-      MODEST_PRED_MHD_INVERT_SIGN="${2:-}"
-      shift 2
-      ;;
-    --modest-pred-vlos-invert-sign)
-      MODEST_PRED_VLOS_INVERT_SIGN="${2:-}"
-      shift 2
-      ;;
-    --modest-pred-blos-invert-sign)
-      MODEST_PRED_BLOS_INVERT_SIGN="${2:-}"
       shift 2
       ;;
     --temp-calibration-mode)
@@ -266,11 +237,6 @@ if [[ "${CLEAR_MODEST_CACHE}" != "0" && "${CLEAR_MODEST_CACHE}" != "1" ]]; then
   exit 1
 fi
 
-if [[ "${DOWNSAMPLE_PREDICTION_INPUT}" != "0" && "${DOWNSAMPLE_PREDICTION_INPUT}" != "1" ]]; then
-  echo "Invalid value for --downsample-prediction-input: ${DOWNSAMPLE_PREDICTION_INPUT} (use: 0|1)" >&2
-  exit 1
-fi
-
 if ! [[ "${MODEST_STOKES_SHIFT_POSITIONS}" =~ ^[+-]?(([0-9]+([.][0-9]*)?)|([.][0-9]+))([eE][+-]?[0-9]+)?$ ]]; then
   echo "Invalid value for --modest-stokes-shift-positions: ${MODEST_STOKES_SHIFT_POSITIONS} (must be numeric)" >&2
   exit 1
@@ -288,11 +254,6 @@ fi
 
 if [[ "${MODEST_STOKES_INVERT_DIRECTION}" != "0" && "${MODEST_STOKES_INVERT_DIRECTION}" != "1" ]]; then
   echo "Invalid value for --modest-stokes-invert-direction: ${MODEST_STOKES_INVERT_DIRECTION} (use: 0|1)" >&2
-  exit 1
-fi
-
-if [[ "${MODEST_PRED_MHD_INVERT_SIGN}" != "0" && "${MODEST_PRED_MHD_INVERT_SIGN}" != "1" ]]; then
-  echo "Invalid value for --modest-pred-mhd-invert-sign: ${MODEST_PRED_MHD_INVERT_SIGN} (use: 0|1)" >&2
   exit 1
 fi
 
@@ -321,36 +282,9 @@ if [[ "${CLEAR_MODEST_CACHE}" == "1" ]]; then
   CLEAR_MODEST_CACHE_FLAG="--clear-modest-cache"
 fi
 
-DOWNSAMPLE_PREDICTION_INPUT_FLAG=""
-if [[ "${DOWNSAMPLE_PREDICTION_INPUT}" == "1" ]]; then
-  DOWNSAMPLE_PREDICTION_INPUT_FLAG="--downsample-prediction-input"
-fi
-
 MODEST_STOKES_INVERT_DIRECTION_FLAG=""
 if [[ "${MODEST_STOKES_INVERT_DIRECTION}" == "1" ]]; then
   MODEST_STOKES_INVERT_DIRECTION_FLAG="--modest-stokes-invert-direction"
-fi
-
-for v in "${MODEST_PRED_VLOS_INVERT_SIGN}" "${MODEST_PRED_BLOS_INVERT_SIGN}"; do
-  if [[ -n "${v}" && "${v}" != "0" && "${v}" != "1" ]]; then
-    echo "Per-parameter sign flags accept only \"\", 0 or 1 (got: ${v})" >&2
-    exit 1
-  fi
-done
-
-MODEST_PRED_MHD_INVERT_SIGN_FLAG=""
-if [[ "${MODEST_PRED_MHD_INVERT_SIGN}" == "1" ]]; then
-  MODEST_PRED_MHD_INVERT_SIGN_FLAG="--modest-pred-mhd-invert-sign"
-fi
-if [[ "${MODEST_PRED_VLOS_INVERT_SIGN}" == "1" ]]; then
-  MODEST_PRED_MHD_INVERT_SIGN_FLAG="${MODEST_PRED_MHD_INVERT_SIGN_FLAG} --modest-pred-vlos-invert-sign"
-elif [[ "${MODEST_PRED_VLOS_INVERT_SIGN}" == "0" ]]; then
-  MODEST_PRED_MHD_INVERT_SIGN_FLAG="${MODEST_PRED_MHD_INVERT_SIGN_FLAG} --modest-pred-vlos-keep-sign"
-fi
-if [[ "${MODEST_PRED_BLOS_INVERT_SIGN}" == "1" ]]; then
-  MODEST_PRED_MHD_INVERT_SIGN_FLAG="${MODEST_PRED_MHD_INVERT_SIGN_FLAG} --modest-pred-blos-invert-sign"
-elif [[ "${MODEST_PRED_BLOS_INVERT_SIGN}" == "0" ]]; then
-  MODEST_PRED_MHD_INVERT_SIGN_FLAG="${MODEST_PRED_MHD_INVERT_SIGN_FLAG} --modest-pred-blos-keep-sign"
 fi
 
 TEMP_CALIBRATION_FLAGS=""
@@ -411,8 +345,6 @@ if [[ "${RUN_TARGET}" == "both" || "${RUN_TARGET}" == "modest" ]]; then
     --modest-stokes-i-scale "${MODEST_STOKES_I_SCALE}" \
     --modest-stokes-v-scale "${MODEST_STOKES_V_SCALE}" \
     ${MODEST_STOKES_INVERT_DIRECTION_FLAG} \
-    ${MODEST_PRED_MHD_INVERT_SIGN_FLAG} \
-    ${DOWNSAMPLE_PREDICTION_INPUT_FLAG} \
     ${CLEAR_MODEST_CACHE_FLAG} \
     ${TEMP_CALIBRATION_FLAGS}
 fi
@@ -431,6 +363,5 @@ if [[ "${RUN_TARGET}" == "distributions" ]]; then
     --modest-stokes-i-scale "${MODEST_STOKES_I_SCALE}" \
     --modest-stokes-v-scale "${MODEST_STOKES_V_SCALE}" \
     ${MODEST_STOKES_INVERT_DIRECTION_FLAG} \
-    ${DOWNSAMPLE_PREDICTION_INPUT_FLAG} \
     ${CLEAR_MODEST_CACHE_FLAG}
 fi

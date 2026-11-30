@@ -1,15 +1,10 @@
 """MURaM simulation data: atmospheres, synthetic Stokes profiles and the per-step training Dataset.
 
-Two data sources use this module.
-
-* ``nicole_tau500`` (default). ``scripts/synthesis/generate_tau500_stokes.py`` reads the raw
-  cube with :meth:`MhdData.load_step`, builds its own tau_500 scale
-  (``utils/tau500_opacity.py``) and has NICOLE synthesize the profiles. Training then uses
-  :class:`StokesData` only as a container for the Hinode degradation (LSF, resampling) and
-  :class:`MuramStepDataset` to serve normalized pixels.
-* ``muram_legacy``. :meth:`MhdData.compute_optical_depth` integrates a Rosseland-mean opacity
-  table, :meth:`MhdData.remap_to_optical_depth` moves T, Vz and Bz onto that scale and
-  :meth:`StokesData.load_stokes` reads the ``stokes_<step>.npy`` cubes.
+``scripts/synthesis/generate_tau500_stokes.py`` reads the raw cube with
+:meth:`MhdData.load_step`, puts it on the tau_500 scale (:meth:`MhdData.compute_optical_depth`,
+H- opacity of ``utils/tau500_opacity.py``) and has NICOLE synthesize the profiles. Training
+then uses :class:`StokesData` as the container for the Hinode degradation (LSF, resampling,
+spatial PSF) and :class:`MuramStepDataset` to serve normalized pixels.
 
 The module also holds the pixel-selection helpers used during training: granulation and
 polarization region masks, region balancing and |B_LOS|-strength balancing.
@@ -49,7 +44,7 @@ from utils.normalizer import MhdNormalizer, StokesNormalizer
 
 
 class MhdData:
-    """Load a MURaM snapshot and, for the ``muram_legacy`` source, put it on an optical-depth scale.
+    """Load a MURaM snapshot and put it on the tau_500 optical-depth scale.
 
     Arrays are ``(nx, ny, nz)`` astropy Quantities in ``self.data`` (geometric height,
     z index increasing upward, 10 km per layer) and ``(nx, ny, n_logtau)`` Quantities in
@@ -86,9 +81,6 @@ class MhdData:
         # Reference layers
         self.z0: Optional[int] = None  # Reference height for T ~ 5780 K
         self.height_levels: Optional[np.ndarray] = None
-        
-        # Opacity interpolator
-        self.kappa_interp: Optional[RegularGridInterpolator] = None
     
     @staticmethod
     def to_value(quantity, target_unit):
@@ -260,130 +252,41 @@ class MhdData:
         self.height_levels = np.arange(0, nz_actual, 1) * height_step_km - self.z0 * height_step_km
         print(f"  Reference layer (T ~ 5780 K) at z-index {self.z0}")
     
-    def load_opacity_table(self, kappa_path: str):
-        """Build the Rosseland-mean opacity interpolator kappa(log P, log T) (``muram_legacy`` source only).
-
-        The table ``kappa.0.dat`` has three columns: temperature index, pressure index and
-        opacity in cm^2 g^-1. The indices refer to a fixed grid of 56 values of log10 T (K)
-        from 3.32 to 5.30 and 21 values of log10 P (dyn cm^-2) from -2 to 8. The
-        interpolation is linear in (log P, log T).
-
-        Args:
-            kappa_path: Path to ``kappa.0.dat`` (in the repository at ``data/csv/``).
-
-        Examples:
-            >>> import contextlib, io
-            >>> mhd = MhdData(".")
-            >>> with contextlib.redirect_stdout(io.StringIO()):
-            ...     mhd.load_opacity_table("data/csv/kappa.0.dat")  # doctest: +SKIP
-            >>> float(mhd.kappa_interp([[5.0, 3.76]])[0])  # doctest: +SKIP
-            0.75...
-        """
-        # Temperature and pressure grid from opacity table
-        tab_T = np.array([3.32, 3.34, 3.36, 3.38, 3.40, 3.42, 3.44, 3.46, 3.48, 3.50,
-                          3.52, 3.54, 3.56, 3.58, 3.60, 3.62, 3.64, 3.66, 3.68, 3.70,
-                          3.73, 3.76, 3.79, 3.82, 3.85, 3.88, 3.91, 3.94, 3.97, 4.00,
-                          4.05, 4.10, 4.15, 4.20, 4.25, 4.30, 4.35, 4.40, 4.45, 4.50,
-                          4.55, 4.60, 4.65, 4.70, 4.75, 4.80, 4.85, 4.90, 4.95, 5.00,
-                          5.05, 5.10, 5.15, 5.20, 5.25, 5.30])  # log(T) in K
-        
-        tab_p = np.array([-2., -1.5, -1., -0.5, 0., 0.5, 1., 1.5, 2., 2.5,
-                          3., 3.5, 4., 4.5, 5., 5.5, 6., 6.5, 7., 7.5, 8.])  # log(P) in dyne/cm^2
-        
-        df_kappa = pd.read_csv(kappa_path, sep=r'\s+', header=None)
-        df_kappa.columns = ["Temperature index", "Pressure index", "Opacity value"]
-        
-        temp_indices = df_kappa["Temperature index"].unique()
-        press_indices = df_kappa["Pressure index"].unique()
-        opacity_values = df_kappa.pivot(
-            index="Pressure index",
-            columns="Temperature index",
-            values="Opacity value"
-        ).values
-        
-        Tk = tab_T[temp_indices]
-        Pk = tab_p[press_indices]
-        K = opacity_values * u.cm**2 / u.g  # Rosseland mean opacity in cm²/g
-        
-        self.kappa_interp = RegularGridInterpolator((Pk, Tk), K, method="linear")
-        print(f"Opacity interpolator loaded from {kappa_path}")
-        print(f"  T range: [{Tk.min():.3f}, {Tk.max():.3f}] (log10 K)")
-        print(f"  P range: [{Pk.min():.3f}, {Pk.max():.3f}] (log10 dyne/cm²)")
-    
     def compute_optical_depth(self, dz=10*u.km) -> np.ndarray:
-        """Integrate tau(z) = integral of kappa rho dz from the top of the box down (``muram_legacy`` source only).
+        """log10 tau_500 of every cell: integral of kappa_500 rho dz from the top of the box down.
 
-        kappa comes from :meth:`load_opacity_table` with T and P clipped to the table range.
-        The integral uses the trapezoidal rule along z from the top layer (tau = 0) to the
-        bottom, and tau is clipped at 1e-30 before taking log10, so the top layer has
-        log tau = -30.
-
-        Note:
-            This Rosseland-mean scale is not the tau_500 scale used by the ``nicole_tau500``
-            data, which ``generate_tau500_stokes.py`` builds from the H- opacity at 5000 A.
+        kappa_500 is the H- continuum opacity at 5000 A (:func:`utils.tau500_opacity.kappa_500`,
+        the opacity NICOLE uses for that term). The integral uses the trapezoidal rule from
+        the top layer (tau = 0) down, and tau is clipped at 1e-30 before taking log10, so the
+        top layer has log tau = -30. This is the scale of the training atmospheres.
 
         Args:
             dz: Layer thickness, as a Quantity (default 10 km) or a number in cm.
 
         Returns:
-            log10 tau, ``(nx, ny, nz)``, also stored in ``self.logtau``.
+            log10 tau_500, ``(nx, ny, nz)``, also stored in ``self.logtau``.
 
         Raises:
-            ValueError: If the opacity table or T, P, rho are not loaded, or if a
-                non-positive tau appears.
+            ValueError: If T, P or rho are not loaded.
 
         Examples:
-            >>> mhd.load_opacity_table("data/csv/kappa.0.dat")  # doctest: +SKIP
-            >>> logtau = mhd.compute_optical_depth(dz=10 * u.km)  # doctest: +SKIP
+            >>> mhd.load_step(110)                                   # doctest: +SKIP
+            >>> logtau = mhd.compute_optical_depth(dz=10 * u.km)     # doctest: +SKIP
         """
-        if self.kappa_interp is None:
-            raise ValueError("Opacity interpolator not loaded. Call load_opacity_table() first.")
-        
+        from utils.tau500_opacity import kappa_500
+
         if "T" not in self.data or "P" not in self.data or "rho" not in self.data:
             raise ValueError("T, P, and rho must be loaded")
-        
-        print("Computing optical depth...")
-        
-        # Convert dz to cm if it's a Quantity
+        T = self.data["T"].value
+        P = self.data["P"].value
+        rho = self.data["rho"].to(u.g / u.cm**3).value
+        kappa_rho = kappa_500(T, P, rho) * rho                   # cm^-1
         dz_cm = self.to_value(dz, u.cm)
-        
-        # Prepare T and P in log10, clipped to interpolation bounds
-        T_log = np.log10(self.data["T"].value)
-        P_log = np.log10(self.data["P"].value)
-        
-        # Get interpolator bounds
-        Pk_min, Pk_max = self.kappa_interp.grid[0].min(), self.kappa_interp.grid[0].max()
-        Tk_min, Tk_max = self.kappa_interp.grid[1].min(), self.kappa_interp.grid[1].max()
-        
-        T_log = np.clip(T_log, Tk_min + 1e-5, Tk_max - 1e-5)
-        P_log = np.clip(P_log, Pk_min + 1e-5, Pk_max - 1e-5)
-        
-        # Stack for interpolation
-        PT_log = np.stack((P_log.flatten(), T_log.flatten()), axis=-1)
-        
-        # Interpolate opacity and multiply by density with units
-        kappa_rho_interp = self.kappa_interp(PT_log)
-        kappa_rho_interp = kappa_rho_interp.reshape(self.data["T"].shape)*(u.cm**2/u.g)
-        # κ*ρ: (cm²/g) * (g/cm³) = cm⁻¹ (dimensionless for optical depth integration)
-        # Extract numeric value for numerical integration
-        kappa_rho = (kappa_rho_interp * self.data["rho"]).to(u.cm**-1).value
-        
-        # Integrate from top to bottom (reverse z, integrate, reverse back)
-        kappa_rev = kappa_rho[:, :, ::-1]
-        tau_rev = cumulative_trapezoid(kappa_rev, dx=dz_cm, axis=2, initial=0.0)
-        tau = tau_rev[:, :, ::-1]
-        tau = np.clip(tau, a_min=1e-30, a_max=None)
-        
-        # Check for non-positive values
-        nonpos_mask = tau <= 0
-        if np.any(nonpos_mask):
-            cnt = int(np.count_nonzero(nonpos_mask))
-            raise ValueError(f"Non-positive tau encountered: {cnt} elements <= 0")
-        
+        tau_rev = cumulative_trapezoid(kappa_rho[:, :, ::-1], dx=dz_cm, axis=2, initial=0.0)
+        tau = np.clip(tau_rev[:, :, ::-1], a_min=1e-30, a_max=None)
         self.logtau = np.log10(tau)
-        print("  Optical depth computed.")
         return self.logtau
-    
+
     def remap_to_optical_depth(self, new_logtau: np.ndarray, 
                                 quantities: Optional[List[str]] = None) -> Dict[str, np.ndarray]:
         """Move quantities from geometric height to a log tau grid, column by column.
@@ -862,12 +765,9 @@ mhd = MhdData(
 # Load a simulation step
 mhd.load_step(step=223, z_max=250)
 
-# Load opacity table and compute optical depth
-mhd.load_opacity_table(kappa_path="../csv/kappa.0.dat")
+# Compute log tau_500 and remap to optical depth coordinates
 mhd.compute_optical_depth(dz=1e6)
-
-# Remap to optical depth coordinates
-new_logtau = np.arange(-2.0, 0.1, 0.1)
+new_logtau = np.arange(-3.0, 1.41, 0.1)
 mhd.remap_to_optical_depth(new_logtau, quantities=["T", "Vz", "Bz"])
 
 # Plot geometric height surfaces
@@ -993,8 +893,8 @@ class StokesData:
     ``self.data`` maps ``"I"``, ``"Q"``, ``"U"``, ``"V"`` to ``(nx, ny, n_wl)`` arrays on
     ``self.wl`` (Angstrom). The training pipeline applies, in order,
     :meth:`load_hinode_lsf`, :meth:`apply_spectral_convolution` and
-    :meth:`resample_to_hinode`, which leaves 112 points on the Hinode grid.
-    :meth:`add_hinode_noise` exists but is not called by training yet.
+    :meth:`resample_to_hinode`, which leaves 112 points on the Hinode grid, and
+    :meth:`apply_spatial_psf`.
 
     Attributes:
         wl: Current wavelength axis in Angstrom (synthesis grid, then the Hinode grid).
@@ -1008,7 +908,7 @@ class StokesData:
         """Set up an empty container for one step.
 
         Args:
-            data_dir: Folder with ``stokes_<step>.npy`` (legacy source).
+            data_dir: Folder of the step's files.
             step: Step number; see :meth:`_normalize_step`.
             wavelength_range: First and end wavelength of the synthesis grid in Angstrom
                 (the end is excluded, as in ``np.arange``).
@@ -1038,99 +938,6 @@ class StokesData:
                 return s
             else:
                 return s
-
-    def load_stokes(self) -> Dict[str, np.ndarray]:
-        """Load the legacy ``stokes_<step>.npy`` cube into I, Q, U, V (legacy source only).
-
-        The file is ``(nx, ny, n_wl, 4)``. Each map is rotated by 90 degrees and flipped
-        to match the orientation of the MHD arrays.
-
-        Returns:
-            ``self.data`` with ``(nx, ny, n_wl)`` arrays for I, Q, U and V.
-
-        Raises:
-            FileNotFoundError: If the file does not exist.
-
-        Examples:
-            >>> s = StokesData("data/muram-simulation/", 110)  # doctest: +SKIP
-            >>> s.load_stokes()["I"].shape                       # doctest: +SKIP
-            (480, 480, 300)
-        """
-        stokes_path = self.data_dir / f"stokes_{self.step}.npy"
-        if not stokes_path.exists():
-            raise FileNotFoundError(f"Stokes file not found: {stokes_path}")
-        print(f"Loading Stokes data from {stokes_path}")
-        stokes_cube = np.load(stokes_path)
-        self.data = {
-            "I": stokes_cube[:, :, :, 0],
-            "Q": stokes_cube[:, :, :, 1],
-            "U": stokes_cube[:, :, :, 2],
-            "V": stokes_cube[:, :, :, 3]
-        }
-        for key in self.data.keys():
-            self.data[key] = np.flip(np.rot90(self.data[key], k=1, axes=(0,1)), axis=0)
-        self.nx, self.ny, self.nwl = self.data["I"].shape
-        for key in self.data.keys():
-            print(f"  {key} shape: {self.data[key].shape}")
-        print("  Done.")
-        return self.data
-
-    def continuum_normalization(
-        self,
-        cont_indices: Optional[List[int]] = None,
-        fixed_ic: Optional[float] = None,
-    ) -> Tuple[Dict[str, np.ndarray], np.ndarray]:
-        """Divide all four Stokes parameters by one continuum level and store the continuum map.
-
-        Args:
-            cont_indices: Wavelength indices treated as continuum. Default ``[0, 1, 2, 3]``.
-            fixed_ic: Continuum level to divide by, in the file's intensity units. ``None``
-                uses this step's spatial mean over ``cont_indices``, so the step's mean
-                continuum becomes exactly 1.
-
-        Returns:
-            ``(self.data, mean_continuum)``, where ``mean_continuum`` is the ``(nx, ny)``
-            continuum map after normalization.
-
-        Raises:
-            ValueError: If no data are loaded, ``cont_indices`` is empty or not 1-D, or
-                ``fixed_ic`` is not finite and positive.
-
-        Examples:
-            >>> import contextlib, io
-            >>> s = StokesData(".", 110)
-            >>> s.data = {"I": np.full((2, 2, 5), 4.0), "V": np.full((2, 2, 5), 0.4)}
-            >>> with contextlib.redirect_stdout(io.StringIO()):
-            ...     data, cont = s.continuum_normalization()
-            >>> float(cont.mean()), float(data["V"][0, 0, 0])
-            (1.0, 0.1)
-        """
-        if not self.data:
-            raise ValueError("Stokes data not loaded. Call load_stokes() first.")
-        if cont_indices is None:
-            cont_indices = [0, 1, 2, 3]
-        cont_indices = np.asarray(cont_indices, dtype=int)
-        if cont_indices.ndim != 1 or cont_indices.size == 0:
-            raise ValueError("cont_indices must be a 1D non-empty array-like of indices")
-
-        print("Applying continuum normalization...")
-        if fixed_ic is None:
-            I_c = float(self.data["I"][:, :, cont_indices].mean(axis=2).mean())
-            ic_mode = "per-step"
-        else:
-            I_c = float(fixed_ic)
-            if not np.isfinite(I_c) or I_c <= 0:
-                raise ValueError(f"fixed_ic must be finite and > 0, got {fixed_ic}")
-            ic_mode = "fixed-global"
-
-        for key in self.data.keys():
-            self.data[key] = self.data[key] / I_c
-        mean_continuum = self.data["I"][:, :, cont_indices].mean(axis=2)
-        self.mean_continuum = mean_continuum
-        print(f"  Continuum mode: {ic_mode}")
-        print(f"  Global continuum used: I_c = {I_c:.6e}")
-        print("  Done.")
-        return self.data, mean_continuum
 
     def spectropolarimetry(self, stokes_data: Optional[Dict[str, np.ndarray]] = None) -> np.ndarray:
         """Map of circular polarization, the wavelength mean of |V| / I (dimensionless).
@@ -1242,7 +1049,7 @@ class StokesData:
             True
         """
         if not self.data:
-            raise ValueError("Stokes data not loaded. Call load_stokes() first.")
+            raise ValueError("Stokes data not loaded. Load it with scripts.base_training.load_source_arrays first.")
         if self.lsf_kernel is None:
             raise ValueError("LSF kernel not loaded. Call load_hinode_lsf() first.")
         print("Applying spectral convolution with LSF...")
@@ -1286,7 +1093,7 @@ class StokesData:
             (480, 480, 112)
         """
         if not self.data:
-            raise ValueError("No Stokes data available. Call load_stokes() first.")
+            raise ValueError("No Stokes data available. Load it with scripts.base_training.load_source_arrays first.")
         if hinode_wl is None:
             hinode_wl = hinode_wavelength_grid()
         self.hinode_wl = np.asarray(hinode_wl, dtype=np.float64)
@@ -1363,7 +1170,7 @@ class StokesData:
         """
         from scipy.fft import irfft2, rfft2
         if not self.data:
-            raise ValueError("Stokes data not loaded. Call load_stokes() first.")
+            raise ValueError("Stokes data not loaded. Load it with scripts.base_training.load_source_arrays first.")
         psf = np.asarray(psf, dtype=np.float64)
         if psf.ndim != 2 or psf.shape[0] % 2 == 0 or psf.shape[1] % 2 == 0:
             raise ValueError(f"psf must be 2-D with odd sizes (centred), got {psf.shape}")
@@ -1398,49 +1205,6 @@ class StokesData:
         print("  Done.")
         return self.data
 
-    def add_hinode_noise(self, noise_level: float = 5.9e-4, 
-                        continuum_intensity: Optional[float] = None) -> Dict[str, np.ndarray]:
-        """Add white Gaussian noise with sigma = ``noise_level`` times the continuum to all parameters.
-
-        The same sigma is used for I, Q, U and V, and a new realization is drawn on every
-        call (``np.random``, not seeded). Training does not call this yet.
-
-        Args:
-            noise_level: Noise as a fraction of the continuum (5.9e-4 by default).
-            continuum_intensity: Continuum level in the data's units. Default: the mean of I
-                over all pixels and wavelengths.
-
-        Returns:
-            ``self.data`` with noise added.
-
-        Raises:
-            ValueError: If no data are loaded.
-
-        Examples:
-            >>> import contextlib, io
-            >>> s = StokesData(".", 110)
-            >>> s.data = {"V": np.zeros((50, 50, 20))}
-            >>> s.nx, s.ny, s.nwl = 50, 50, 20
-            >>> with contextlib.redirect_stdout(io.StringIO()):
-            ...     _ = s.add_hinode_noise(1e-3, continuum_intensity=1.0)
-            >>> bool(abs(s.data["V"].std() - 1e-3) < 5e-5)
-            True
-        """
-        if not self.data:
-            raise ValueError("Stokes data not available. Call resample_to_hinode() first.")
-        if continuum_intensity is None:
-            continuum_intensity = self.data["I"].flatten().mean()
-        sigma = noise_level * continuum_intensity
-        print(f"Adding Hinode noise...")
-        print(f"  Continuum intensity: {continuum_intensity:.6e}")
-        print(f"  Noise level: σ = {sigma:.6e}")
-        for key in self.data.keys():
-            noise = sigma * np.random.randn(self.nx, self.ny, self.nwl)
-            self.data[key] = self.data[key] + noise
-            print(f"  {key}: noise added")
-        print("  Done.")
-        return self.data
-
     def plot_selected_pixel(self, x: int, y: int, 
                            save_dir: Optional[str] = None, dpi: int = 300) -> None:
         """Show the map of I at the first wavelength with a box around pixel (x, y).
@@ -1458,7 +1222,7 @@ class StokesData:
             >>> s.plot_selected_pixel(100, 200, save_dir="figs")  # doctest: +SKIP
         """
         if "I" not in self.data:
-            raise ValueError("Stokes I not loaded. Call load_stokes() first.")
+            raise ValueError("Stokes I not loaded. Load it with scripts.base_training.load_source_arrays first.")
         fig, ax = plt.subplots(figsize=(5, 5))
         data = self.data["I"][..., 0]
         im = ax.imshow(data, cmap='inferno', origin="lower")
@@ -1505,7 +1269,7 @@ class StokesData:
             >>> s.plot_stokes(ax, 100, 200, label="MURaM")    # doctest: +SKIP
         """
         if "I" not in self.data or "V" not in self.data:
-            raise ValueError("Stokes I and V must be loaded. Call load_stokes() first.")
+            raise ValueError("Stokes I and V must be loaded. Load it with scripts.base_training.load_source_arrays first.")
 
         stokes_titles = [r"$I$", r"$V/I_c$"]
         for i, key in enumerate(["I", "V"]):

@@ -154,7 +154,7 @@ def test_recomputed_normalization_statistics_change_the_balanced_signature(tmp_p
     The balanced cache stores normalized tensors. Recomputed statistics keep the file names,
     so the path alone would let the cache serve tensors normalized with stale statistics.
     """
-    stats = tmp_path / "normalization_stats" / "nicole_tau500"
+    stats = tmp_path / "normalization_stats"
     stats.mkdir(parents=True)
     (stats / "mhd_normalization.json").write_text("{}")
     (stats / "stokes_normalization.json").write_text("{}")

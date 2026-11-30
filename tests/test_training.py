@@ -39,19 +39,15 @@ def _cfg(tmp_path, **kwargs) -> TrainingConfig:
 
 # --- Configuration -----------------------------------------------------------------------
 
-def test_nicole_source_uses_its_own_statistics_caches_and_continuum_mode(tmp_path):
-    """The nicole_tau500 source never reads or overwrites the muram_legacy files.
+def test_default_statistics_paths_match_the_statistics_script(tmp_path):
+    """Training reads the statistics where ``compute_normalization_stats.py`` writes them by default.
 
-    Its normalization statistics and caches get ``nicole_tau500`` paths, and the continuum
-    mode is ``per_step`` because the profiles are already normalized to the HSRA
-    continuum (a global legacy I_c would rescale them wrongly).
+    The script writes ``data/normalization_stats/{mhd,stokes}_normalization.json``; a
+    different default here would load stale statistics or fail.
     """
     cfg = _cfg(tmp_path)
-    assert cfg.data_source == "nicole_tau500"
-    assert cfg.mhd_normalizer_path == "normalization_stats/nicole_tau500/mhd_normalization.json"
-    assert cfg.stokes_normalizer_path == "normalization_stats/nicole_tau500/stokes_normalization.json"
-    assert cfg.cache_dir.endswith("_nicole_tau500") and cfg.balanced_cache_dir.endswith("_nicole_tau500")
-    assert cfg.stokes_ic_mode == "per_step"
+    assert cfg.mhd_normalizer_path == "normalization_stats/mhd_normalization.json"
+    assert cfg.stokes_normalizer_path == "normalization_stats/stokes_normalization.json"
 
 
 def test_logtau_grid_matches_the_tau500_files_exactly(tmp_path):
@@ -364,7 +360,7 @@ def test_training_refuses_statistics_of_the_other_velocity_convention():
     """MHD statistics that do not describe ``v_los``, or record nothing, cannot normalize the steps.
 
     A mismatch would shift every normalized velocity target by twice the Vz mean per node;
-    unrecorded statistics may describe +Vz. ``muram_legacy`` is not checked.
+    unrecorded statistics may describe +Vz.
     """
     from scripts.base_training import check_normalizer_velocity_target
     cfg = TrainingConfig(checkpoint_dir="/tmp/_ck", log_dir="/tmp/_lg")
@@ -376,9 +372,6 @@ def test_training_refuses_statistics_of_the_other_velocity_convention():
         else:
             with pytest.raises(ValueError, match="recompute"):
                 check_normalizer_velocity_target(norm, cfg)
-    norm.velocity_target = None
-    check_normalizer_velocity_target(norm, TrainingConfig(checkpoint_dir="/tmp/_ck", log_dir="/tmp/_lg",
-                                                          data_source="muram_legacy"))
 
 
 def test_training_refuses_stokes_statistics_of_differently_degraded_profiles(tmp_path):

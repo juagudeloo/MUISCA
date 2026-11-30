@@ -246,29 +246,23 @@ def main(args):
     experiment_dir = _experiment_root_dir(args.experiment_root)
 
     # MODEST data loader handles continuum-normalized Stokes and atmospheric tau cubes.
-    modest = ModestData(
-        circular_polarization_threshold=args.polarization_threshold,
-        stokes_v_multiplier=args.modest_stokes_v_multiplier,
-    )
+    modest = ModestData(circular_polarization_threshold=args.polarization_threshold)
     modest_cache = ModestDataCache(cache_dir=args.modest_cache_dir)
     if args.clear_modest_cache:
         modest_cache.clear(confirm=False)
 
-    # Build the prediction input grid used by the analysis view.
-    prediction_input_mode = "downsampled" if args.downsample_prediction_input else "upsampled"
     region_bounds = tuple(args.crop_bounds) if args.cropped_region else None
     modest_data = cast(dict[str, Any], modest.load_all(
         region_bounds=region_bounds,
         apply_mask=args.polarization_mask,
         cache=modest_cache,
         use_cache=True,
-        prediction_input_mode=prediction_input_mode,
     ))
 
     if args.distribution_target in ("stokes", "both"):
         # Save the MODEST stokes profile summary.
         stokes_out = out_root / "stokes"
-        prediction_stokes = modest_data.get("prediction_stokes", modest_data.get("smoothed_stokes", None))
+        prediction_stokes = modest_data.get("prediction_stokes")
         if not isinstance(prediction_stokes, dict):
             raise ValueError("MODEST prediction stokes are missing; cannot generate stokes distributions")
         wl = _to_wavelength_array(modest_data.get("wl", None))
@@ -349,17 +343,6 @@ if __name__ == "__main__":
         help="MODEST cache directory",
     )
     parser.add_argument("--clear-modest-cache", action="store_true", help="Clear MODEST cache before loading")
-    parser.add_argument(
-        "--downsample-prediction-input",
-        action="store_true",
-        help="Use downsampled prediction input grid instead of upsampled",
-    )
-    parser.add_argument(
-        "--modest-stokes-v-multiplier",
-        type=float,
-        default=-1.0,
-        help="Multiplier applied to MODEST Stokes V during loading",
-    )
     parser.add_argument(
         "--modest-stokes-shift-positions",
         type=float,

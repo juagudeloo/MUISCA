@@ -1,4 +1,4 @@
-"""Tests for utils/modest_data.py: MODEST preprocessing, cropping and SPINOR plane mapping.
+"""Tests for utils/modest_data.py: MODEST loading, quiet-Sun rescaling, cropping and SPINOR planes.
 
 Synthetic tests use small arrays. The ``data`` tests read the MODEST scan in data/ and skip
 when it is absent.
@@ -7,7 +7,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.fft import fft2, ifft2
 
 from utils.modest_data import ModestData, transform_modest_stokes_profiles
 
@@ -15,22 +14,6 @@ ROOT = Path(__file__).resolve().parent.parent
 MODEST_DIR = ROOT / "data" / "hinode-MODEST" / "INV_560_AR11967"
 needs_modest = pytest.mark.skipif(not (MODEST_DIR / "inverted_obs.1.fits").exists(),
                                   reason="MODEST scan absent")
-
-
-def _gaussian_psf(size: int = 9, sigma: float = 1.2) -> np.ndarray:
-    """Centred 2-D Gaussian PSF normalized to sum 1."""
-    y, x = np.mgrid[:size, :size] - size // 2
-    psf = np.exp(-(x ** 2 + y ** 2) / (2 * sigma ** 2))
-    return psf / psf.sum()
-
-
-def _periodic_blur(image: np.ndarray, psf: np.ndarray) -> np.ndarray:
-    """Convolve ``image`` with ``psf`` periodically, the PSF centred on pixel (0, 0)."""
-    pad = np.zeros_like(image)
-    k = psf.shape[0]
-    pad[:k, :k] = psf
-    pad = np.roll(pad, (-(k // 2), -(k // 2)), axis=(0, 1))
-    return np.real(ifft2(fft2(image) * fft2(pad)))
 
 
 # --- transform_modest_stokes_profiles ------------------------------------------------------
@@ -61,60 +44,41 @@ def test_transform_shift_moves_a_line_by_the_requested_samples():
     np.testing.assert_allclose(flipped, line[::-1], rtol=1e-6)
 
 
-# --- Deconvolution -----------------------------------------------------------------------
+# --- Regions and masks ---------------------------------------------------------------------
 
-def test_wiener_deconvolution_undoes_a_known_blur_without_shifting():
-    """Deconvolving a periodically blurred map with a small regularization recovers the map.
+def test_region_crop_keeps_cubes_and_maps_aligned():
+    """A crop selects the same pixels in the Stokes cubes, the continuum and SPINOR's maps.
 
-    This checks that the PSF is placed at the origin correctly: a half-pixel or one-pixel
-    misplacement would shift every deconvolved map and fail the comparison.
-    """
-    rng = np.random.default_rng(0)
-    image = 1.0 + 0.1 * rng.standard_normal((32, 32))
-    psf = _gaussian_psf(sigma=0.8)          # min |P|^2 about 3e-6, well above the regularization
-    out = ModestData._wiener_deconv(_periodic_blur(image, psf), psf, 1e-10)
-    np.testing.assert_allclose(out, image, atol=1e-3)
-
-
-@pytest.mark.xfail(strict=True, reason="Known: the Wiener filter has gain 1 / (1 + noise_level) at zero "
-                   "frequency, so the deconvolved continuum is 1 % too dark with the default 0.01.")
-def test_wiener_deconvolution_preserves_the_mean():
-    """Deconvolution must not change the mean intensity of a map (here a flat continuum of 1)."""
-    out = ModestData._wiener_deconv(np.ones((16, 16)), _gaussian_psf(), 0.01)
-    assert out.mean() == pytest.approx(1.0, rel=1e-4)
-
-
-# --- Grids, masks and regions -------------------------------------------------------------
-
-def test_downsample_is_an_exact_block_mean():
-    """Block-averaging by 2 gives the mean of each 2 x 2 block, ignores NaN, and rejects non-integer factors."""
-    cube = np.arange(32.0).reshape(4, 4, 2)
-    cube[0, 0, 0] = np.nan
-    out = ModestData._downsample_cube_to_shape(cube, (2, 2))
-    assert out[0, 0, 0] == pytest.approx(np.nanmean(cube[:2, :2, 0]))
-    assert out[1, 1, 1] == pytest.approx(cube[2:, 2:, 1].mean())
-    with pytest.raises(ValueError):
-        ModestData._downsample_cube_to_shape(cube, (3, 3))
-
-
-def test_region_crops_cover_the_same_area_on_every_grid():
-    """A crop on the observed grid selects the same sky area on the upsampled grid.
-
-    Each pixel stores its own observed-grid (y, x) code, upsampled by repetition, so the
-    two crops must hold exactly the same codes. This guards against the regions of the
-    deconvolved input and of the SPINOR maps drifting apart.
+    Each pixel stores its own (y, x) code, so the crops must hold exactly the same codes.
     """
     y, x = np.mgrid[:6, :10]
     code = (100 * y + x).astype(float)
     m = ModestData()
     m.continuum = code
     m.obs_stokes = {"I": code[..., None]}
-    m.smoothed_stokes = {"I": np.repeat(np.repeat(code, 2, 0), 2, 1)[..., None]}
+    m.prediction_stokes = {"I": 2 * code[..., None]}
+    m.spinor_atm = {"T": {0.0: code}}
     r = m.extract_region(1, 4, 3, 8)
     coarse = r["obs_stokes"]["I"][..., 0]
-    fine = r["smoothed_stokes"]["I"][..., 0]
-    np.testing.assert_array_equal(fine[::2, ::2], coarse)
     np.testing.assert_array_equal(r["continuum"], coarse)
+    np.testing.assert_array_equal(r["prediction_stokes"]["I"][..., 0], 2 * coarse)
+    np.testing.assert_array_equal(r["spinor_atm"]["T"][0.0], coarse)
+
+
+def test_quiet_sun_factor_sets_the_quiet_sun_continuum_to_one():
+    """The factor is 1 / mean I over the quiet-Sun region at the continuum wavelengths (dimensionless).
+
+    The training profiles are normalized to the HSRA continuum, so the observed quiet Sun
+    must have a mean continuum of exactly 1 after rescaling.
+    """
+    from utils.modest_data import CONTINUUM_INDICES, QUIET_SUN_REGION
+    rng = np.random.default_rng(0)
+    m = ModestData()
+    m.obs_stokes = {"I": 0.9 + 0.05 * rng.random((120, 720, 8))}
+    f = m.compute_qs_rescale_factor()
+    y0, y1, x0, x1 = QUIET_SUN_REGION
+    qs = m.obs_stokes["I"][y0:y1, x0:x1][..., list(CONTINUUM_INDICES)]
+    assert f * qs.mean() == pytest.approx(1.0, rel=1e-6)
 
 
 def test_mask_keeps_weakly_polarized_pixels():
@@ -167,9 +131,6 @@ def test_observed_stokes_channel_order_matches_spinor_fit():
 
 @needs_modest
 @pytest.mark.data
-@pytest.mark.xfail(strict=True, reason="Known bug: the default stokes_v_multiplier = -1 "
-                   "flips Hinode V, whose raw sign already matches NICOLE's. The paper tables compensate with "
-                   "--modest-pred-blos-invert-sign 1.")
 def test_loaded_v_gives_spinor_polarity():
     """The V that ModestData hands to the model gives B_LOS with SPINOR's polarity under the WFA.
 
@@ -190,9 +151,6 @@ def test_loaded_v_gives_spinor_polarity():
 
 # --- MODEST cache round trip ---------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="Known bug: ModestDataCache stores the SPINOR "
-                   "log tau keys as float32, so -0.8 comes back as -0.800000011920929 and lookups with the "
-                   "literal -0.8 (e.g. plot_spinor_atmosphere's default) raise KeyError after a cache hit.")
 def test_modest_cache_keeps_spinor_node_keys(tmp_path):
     """A cached SPINOR atmosphere reloads with exactly the same log tau keys (-2.0, -0.8, 0.0)."""
     import contextlib
@@ -206,12 +164,8 @@ def test_modest_cache_keeps_spinor_node_keys(tmp_path):
     assert sorted(back["spinor_atm"]["T"]) == [-2.0, -0.8, 0.0]
 
 
-# --- Not implemented yet: Q and U from MODEST ---------------------------------------------
+# --- Q and U from MODEST -------------------------------------------------------------------
 
-IQUV_TARGET = "Not implemented: the MODEST loader and transform keep only I and V, not Q and U."
-
-
-@pytest.mark.xfail(strict=True, reason=IQUV_TARGET)
 def test_transform_keeps_all_four_stokes_parameters():
     """The spectral transform shifts and returns Q and U like I and V (here a one-sample shift)."""
     wl = np.arange(6.0)
@@ -224,7 +178,6 @@ def test_transform_keeps_all_four_stokes_parameters():
 
 @needs_modest
 @pytest.mark.data
-@pytest.mark.xfail(strict=True, reason=IQUV_TARGET)
 def test_loaded_q_and_u_follow_nicoles_convention():
     """Observed Q and U load with NICOLE's sign convention: Q core ~ -cos(2 chi), U core ~ -sin(2 chi).
 
@@ -249,20 +202,17 @@ def test_loaded_q_and_u_follow_nicoles_convention():
 
 @needs_modest
 @pytest.mark.data
-@pytest.mark.xfail(strict=True, reason="Not implemented: a 'native' input mode feeds the raw "
-                   "observed I, Q, U, V (0.32 arcsec, no deconvolution or smoothing) times one quiet-Sun factor.")
-def test_native_input_is_the_raw_cube_rescaled_to_the_quiet_sun():
-    """In native mode the model input is the observed cube times ``qs_rescale_factor``, on the observed grid.
+def test_model_input_is_the_raw_cube_rescaled_to_the_quiet_sun():
+    """The model input is the observed I, Q, U, V times ``qs_rescale_factor``, on the observed grid.
 
-    The factor brings the MODEST quiet-Sun continuum to the MURaM quiet-Sun continuum in
-    HSRA units. Measured on 2026-11-23 the two agree within 0.3 %, so the factor must be
-    within 0.99 to 1.02, and the same factor applies to all four Stokes parameters.
+    The factor sets the mean quiet-Sun continuum to 1 (the HSRA reference); the MODEST
+    quiet-Sun continuum is about 0.97, so the factor lies between 1.0 and 1.06.
     """
-    m = ModestData(stokes_v_multiplier=1.0)
-    data = m.load_all(apply_mask=False, use_cache=False, prediction_input_mode="native")
+    m = ModestData()
+    data = m.load_all(apply_mask=False, use_cache=False)
     raw = m.load_obs_stokes()
-    f = m.qs_rescale_factor
-    assert 0.99 < f < 1.02
+    f = data["qs_rescale_factor"]
+    assert 1.0 < f < 1.06
     for k in ("I", "Q", "U", "V"):
         assert data["prediction_stokes"][k].shape == raw[k].shape
         np.testing.assert_allclose(data["prediction_stokes"][k], f * raw[k], rtol=1e-6)

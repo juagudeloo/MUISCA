@@ -11,7 +11,7 @@ from utils.modest_data import ModestData
 from utils.cache_manage import ModestDataCache
 from utils.normalizer import MhdNormalizer, StokesNormalizer
 from utils.analysis import AnalysisModelPipeline, ModestDiagnosticPlots
-from scripts.base_training import TrainingConfig
+from scripts.base_training import TrainingConfig, check_normalization_matches_run
 
 PLAGE_CROP_BOUNDS = (0,100,400, 600)  # X_MIN, X_MAX, Y_MIN, Y_MAX
 
@@ -66,7 +66,7 @@ def main(args):
     Examples:
         ::
 
-            python scripts/analysis/modest_analysis.py --experiment-root <root> --model-types all --downsample-prediction-input
+            python scripts/analysis/modest_analysis.py --experiment-root <root> --model-types all
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     modest_base_dir = Path("/scratchsan/observatorio/juagudeloo/MUISCA/images/analysis/modest")
@@ -87,7 +87,6 @@ def main(args):
     model_configs, models, n_tau = pipeline.prepare_models(args.model_types)
     print(f"Using device: {device}")
     print(f"Number of log(tau) points: {n_tau}")
-    print(f"Prediction input mode: {'downsampled' if args.downsample_prediction_input else 'upsampled'}")
 
     # Print the selected experiments so it is obvious which checkpoints are being analyzed.
     print("Selected model configs:")
@@ -99,12 +98,13 @@ def main(args):
     default_cfg = TrainingConfig()
     mhd_normalizer.load(filepath=str(Path(default_cfg.data_path) / default_cfg.mhd_normalizer_path))
     stokes_normalizer.load(filepath=str(Path(default_cfg.data_path) / default_cfg.stokes_normalizer_path))
+    # The one set of statistics must match how every model's inputs were degraded and stacked.
+    for name in models:
+        check_normalization_matches_run(mhd_normalizer, stokes_normalizer,
+                                        pipeline.build_runtime_training_config(model_configs[name]))
 
     # MODEST loader handles observation ingestion, masking, and wavelength metadata.
-    modest = ModestData(
-        circular_polarization_threshold=args.polarization_threshold,
-        stokes_v_multiplier=args.modest_stokes_v_multiplier,
-    )
+    modest = ModestData(circular_polarization_threshold=args.polarization_threshold)
     modest_cache = ModestDataCache(cache_dir=args.modest_cache_dir)
     print(f"MODEST cache directory: {args.modest_cache_dir}")
     if args.clear_modest_cache:
@@ -182,13 +182,6 @@ if __name__ == "__main__":
         help='threshold for circular polarization mask (default: 0.01)'
     )
     parser.add_argument(
-        '--modest-stokes-v-multiplier', '--modest_stokes_v_multiplier',
-        dest='modest_stokes_v_multiplier',
-        type=float,
-        default=-1.0,
-        help='scale factor applied to MODEST Stokes V (default: -1.0 to match MURaM polarity)',
-    )
-    parser.add_argument(
         '--modest-stokes-shift-positions', '--modest_stokes_shift_positions',
         dest='modest_stokes_shift_positions',
         type=float,
@@ -214,38 +207,6 @@ if __name__ == "__main__":
         dest='modest_stokes_invert_direction',
         action='store_true',
         help='invert MODEST Stokes profile direction along the spectral axis before optional shift/scale',
-    )
-    parser.add_argument(
-        '--modest-pred-mhd-invert-sign', '--modest_pred_mhd_invert_sign',
-        dest='modest_pred_mhd_invert_sign',
-        action='store_true',
-        help='invert BOTH predicted MODEST V_LOS and B_LOS signs. Kept for existing commands; '
-             'the per-parameter flags below override it and are usually what you want, since '
-             'the velocity and field sign conventions are independent.',
-    )
-    parser.add_argument(
-        '--modest-pred-vlos-invert-sign', '--modest_pred_vlos_invert_sign',
-        dest='modest_pred_vlos_invert_sign',
-        action='store_const', const=True, default=None,
-        help='invert only the predicted V_LOS sign (overrides --modest-pred-mhd-invert-sign)',
-    )
-    parser.add_argument(
-        '--modest-pred-vlos-keep-sign', '--modest_pred_vlos_keep_sign',
-        dest='modest_pred_vlos_invert_sign',
-        action='store_const', const=False,
-        help='keep the predicted V_LOS sign even when --modest-pred-mhd-invert-sign is given',
-    )
-    parser.add_argument(
-        '--modest-pred-blos-invert-sign', '--modest_pred_blos_invert_sign',
-        dest='modest_pred_blos_invert_sign',
-        action='store_const', const=True, default=None,
-        help='invert only the predicted B_LOS sign (overrides --modest-pred-mhd-invert-sign)',
-    )
-    parser.add_argument(
-        '--modest-pred-blos-keep-sign', '--modest_pred_blos_keep_sign',
-        dest='modest_pred_blos_invert_sign',
-        action='store_const', const=False,
-        help='keep the predicted B_LOS sign even when --modest-pred-mhd-invert-sign is given',
     )
     parser.add_argument(
         '--model-types', '--model_types',
@@ -305,11 +266,6 @@ if __name__ == "__main__":
         dest='clear_modest_cache',
         action='store_true',
         help='Clear MODEST cache before running analysis'
-    )
-    parser.add_argument(
-        '--downsample-prediction-input',
-        action='store_true',
-        help='Downsample deconvolved+smoothed Stokes back to native grid before model inference',
     )
     parser.add_argument(
         '--temp-calibration-mode', '--temp_calibration_mode',

@@ -105,7 +105,7 @@ class MhdNormalizer:
         self.B0_transform_per_tau = None  # shape (n_tau,), transform scale per-τ
         self.B0_weight_start = None  # scalar, P90 for tail-weighting start
         # Which velocity the "Vz" statistics describe: "v_los" (= -Vz, nicole_tau500 steps)
-        # or None (muram_legacy, or statistics written before this was recorded).
+        # or None if the file has no record.
         self.velocity_target = None
         self.B1_weight_saturation = None  # scalar, P99.5 for tail-weighting saturation
         self.huber_delta = None  # scalar, Huber threshold = 0.25 * B0_weight_start
@@ -581,7 +581,7 @@ class MhdNormalizer:
                 convention.
 
         Examples:
-            >>> norm.save("data/normalization_stats/nicole_tau500/mhd_normalization.json",
+            >>> norm.save("data/normalization_stats/mhd_normalization.json",
             ...           logtau_values=np.arange(-3.0, 1.41, 0.1))  # doctest: +SKIP
         """
         if not self.finalized:
@@ -656,7 +656,7 @@ class MhdNormalizer:
 
         Examples:
             >>> norm = MhdNormalizer().load(
-            ...     "data/normalization_stats/nicole_tau500/mhd_normalization.json")  # doctest: +SKIP
+            ...     "data/normalization_stats/mhd_normalization.json")  # doctest: +SKIP
             >>> norm.n_tau  # doctest: +SKIP
             45
         """
@@ -937,7 +937,7 @@ class StokesNormalizer:
                 refuse statistics of differently degraded profiles.
 
         Examples:
-            >>> norm.save("data/normalization_stats/nicole_tau500/stokes_normalization.json")  # doctest: +SKIP
+            >>> norm.save("data/normalization_stats/stokes_normalization.json")  # doctest: +SKIP
         """
         if not self.finalized:
             print("Warning: Normalizer not finalized. Finalizing...")
@@ -971,7 +971,7 @@ class StokesNormalizer:
 
         Examples:
             >>> norm = StokesNormalizer().load(
-            ...     "data/normalization_stats/nicole_tau500/stokes_normalization.json")  # doctest: +SKIP
+            ...     "data/normalization_stats/stokes_normalization.json")  # doctest: +SKIP
         """
         filepath = Path(filepath)
         if not filepath.exists():

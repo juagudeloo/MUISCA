@@ -177,8 +177,7 @@ def modest_crop_extent(
 
     The extent is for the untransposed orientation (horizontal axis Solar-X, vertical
     Solar-Y), the one the full-scene and regions-overview figures use, so maps must be drawn
-    with ``transpose=False``. It is computed from the native 0.32 arcsec bounds, so it does
-    not depend on whether the predictions are on the upsampled or the native grid; pixel
+    with ``transpose=False``. It is computed from the native 0.32 arcsec bounds; pixel
     edges (not centres) are mapped, hence the half-pixel offset.
 
     Args:
@@ -1374,8 +1373,8 @@ def plot_combined_jointplot_grid(
                 x, y = x_full, y_full
             paired_by_model[m] = True
         else:
-            # Resolution mismatch (e.g. MODEST's upsampled prediction grid vs the native
-            # ground-truth grid) -- fall back to matched-quantile comparison, same as
+            # Prediction and ground truth on different grids: fall back to matched-quantile
+            # comparison, same as
             # ModestDiagnosticPlots._plot_jointplot does for the single-model plots.
             y_finite = y_raw[np.isfinite(y_raw)].ravel()
             if x_finite.size == 0 or y_finite.size == 0:
@@ -1480,8 +1479,7 @@ def plot_combined_images_grid(
     cmap = param_cmaps.get(param, "viridis")
 
     true_arr = np.asarray(true_map)
-    # Ground truth and predictions can live on different native grids (e.g. MODEST's
-    # upsampled prediction grid vs the native GT grid) -- resize GT to the prediction
+    # Ground truth and predictions on different grids: resize GT to the prediction
     # resolution before computing errors, same convention as the per-model plots
     # (MuramDiagnosticPlots.generate's "Align GT to pred resolution").
     pred_shape = next((np.asarray(pred_by_model[m]).shape for m in models_present), true_arr.shape)
@@ -1689,15 +1687,12 @@ class ModestDiagnosticPlots:
     """Per-model and combined comparisons of predictions with SPINOR on a MODEST scene or crop.
 
     :meth:`prepare_snapshot` loads and normalizes the input once; :meth:`run` predicts with
-    every model, applies the optional sign inversions and temperature calibration, and
+    every model, applies the optional temperature calibration, and
     writes maps, joint plots, ``metrics_summary.csv`` (the source of the paper's MODEST
     tables), ``metrics_by_field_strength.csv`` and the combined figures.
 
     Note:
-        Paired metrics need the prediction on SPINOR's grid (``--downsample-prediction-input``);
-        otherwise only distribution metrics are computed. The sign-inversion options undo the
-        V x -1 applied on loading. The
-        optional temperature calibration fits and evaluates a per-node bias on the same data.
+        The optional temperature calibration fits and evaluates a per-node bias on the same data.
     """
     def __init__(
         self,
@@ -1958,10 +1953,10 @@ class ModestDiagnosticPlots:
     def prepare_snapshot(self, n_tau: int):
         """Load the MODEST scene or crop, SPINOR's atmosphere and the normalized model input.
 
-        The input is ``prediction_stokes`` from ``ModestData.load_all`` (downsampled to the
-        observed grid with ``--downsample-prediction-input``), after the optional spectral
-        transforms of ``transform_modest_stokes_profiles``, normalized; :meth:`run` stacks
-        each model's channels.
+        The input is ``prediction_stokes`` from ``ModestData.load_all`` (the observed cube
+        rescaled to the quiet Sun, on SPINOR's grid), after the optional spectral transforms
+        of ``transform_modest_stokes_profiles``, normalized; :meth:`run` stacks each model's
+        channels.
 
         Args:
             n_tau: Number of the model's nodes (caps the SPINOR nodes used).
@@ -1969,13 +1964,11 @@ class ModestDiagnosticPlots:
         Examples:
             >>> diag.prepare_snapshot(n_tau=45)  # doctest: +SKIP
         """
-        prediction_input_mode = "downsampled" if getattr(self.args, "downsample_prediction_input", False) else "upsampled"
         self.modest_data = self.modest.load_all(
             region_bounds=tuple(self.args.crop_bounds) if self.args.cropped_region else None,
             apply_mask=self.args.polarization_mask,
             cache=self.modest_cache,
             use_cache=not self.args.no_modest_cache,
-            prediction_input_mode=prediction_input_mode,
         )
         self.modest_logtau = list(
             self.modest_data.get("tau_values", sorted(self.modest_data["spinor_atm"]["T"].keys()))
@@ -1992,9 +1985,7 @@ class ModestDiagnosticPlots:
                 [self.modest_data["spinor_atm"]["Blos"][t] for t in self.modest_logtau[:self.n_tau_eff]], axis=-1
             ).astype(np.float32),
         }
-        # MODEST Stokes profiles are already continuum-normalized in the loader path.
-        # Keep them as-is here and only apply the standard Stokes normalizer expected by the model.
-        prediction_stokes = self.modest_data.get("prediction_stokes", self.modest_data["smoothed_stokes"])
+        prediction_stokes = self.modest_data["prediction_stokes"]
         wl_raw = self.modest_data.get("wl", np.arange(prediction_stokes["I"].shape[-1]))
         self.modest_wavelength = np.asarray(
             wl_raw.value if hasattr(wl_raw, "value") else wl_raw,
@@ -2014,7 +2005,7 @@ class ModestDiagnosticPlots:
         self.tau_indices = self._resolve_tau_indices(self.args.tau_indices, self.n_tau_eff)
         print(f"\nMODEST optical depth nodes: {[float(v) for v in self.modest_logtau]}")
         gt_nx, gt_ny = self.modest_mhd_data["T"].shape[:2]
-        print(f"MODEST prediction input mode: {prediction_input_mode}")
+        print(f"MODEST quiet-Sun rescale factor: {self.modest_data['qs_rescale_factor']:.4f}")
         print(f"MODEST prediction input grid: {self.pred_nx}x{self.pred_ny} (GT: {gt_nx}x{gt_ny})")
 
     def _filter_matches(self, matches):
@@ -2279,25 +2270,6 @@ class ModestDiagnosticPlots:
                 pred_ny=self.pred_ny,
                 batch_size=self.args.inference_batch_size,
             )
-            # Sign conventions for V_LOS and B_LOS are independent: velocity sign follows the
-            # Doppler direction convention, field sign follows the circular-polarization
-            # convention, and the two do not have to disagree with the reference in the same
-            # way. The original flag flipped both together, which forces a choice that is
-            # wrong for one of them whenever only one needs flipping. Per-parameter flags now
-            # take precedence; the combined flag still applies to whichever is not set
-            # individually, so existing commands keep working.
-            invert_both = bool(getattr(self.args, "modest_pred_mhd_invert_sign", False))
-            invert_vz = getattr(self.args, "modest_pred_vlos_invert_sign", None)
-            invert_bz = getattr(self.args, "modest_pred_blos_invert_sign", None)
-            invert_vz = invert_both if invert_vz is None else bool(invert_vz)
-            invert_bz = invert_both if invert_bz is None else bool(invert_bz)
-            if invert_vz:
-                pred_mhd["Vz"] = -pred_mhd["Vz"]
-            if invert_bz:
-                pred_mhd["Bz"] = -pred_mhd["Bz"]
-            if invert_vz or invert_bz:
-                flipped = ", ".join(n for n, f in (("V_LOS", invert_vz), ("B_LOS", invert_bz)) if f)
-                print(f"[{model_type}] Applied predicted MHD sign inversion for {flipped}.")
             out_root = self.modest_output_dir / model_type
             self._plot_stokes_mean_std(model_type=model_type, out_root=out_root)
             cal_path = self._temperature_calibration_path(model_type=model_type, out_root=out_root)
@@ -2444,8 +2416,7 @@ class ModestDiagnosticPlots:
             i_mod_by_tau = {round(float(t), 6): i_mod for t, i_mod, _ in any_matches}
 
             # Helioprojective extent of the crop, so the maps carry a spatial scale that can be
-            # matched against the full-scene figure. Derived from the NATIVE crop bounds, which
-            # is why it holds whether or not the predictions were downsampled back to 0.32".
+            # matched against the full-scene figure. Derived from the native crop bounds.
             scene = getattr(self.modest, "continuum", None)
             if scene is not None:
                 scene_shape = (int(scene.shape[0]), int(scene.shape[1]))

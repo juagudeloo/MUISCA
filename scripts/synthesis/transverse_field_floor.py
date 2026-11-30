@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT))
 
 from scripts.base_training import TrainingConfig  # noqa: E402
 from scripts.synthesis.merge_tau500_stokes import count_bad_continua  # noqa: E402
-from scripts.synthesis.tau500_multi_step_regen import NEW_LOGTAU_GRID, compute_logtau500  # noqa: E402
+from utils.tau500_opacity import LOGTAU500_GRID  # noqa: E402
 from utils.analysis import FIELD_STRENGTH_BIN_EDGES_G as FIELD_EDGES_G  # noqa: E402  (the per-bin metrics' |B| bins)
 from utils.muram_data import MhdData  # noqa: E402
 from utils.synthesis import NicoleRunner, SynthesisConfig, _rmtree_retry  # noqa: E402
@@ -196,7 +196,7 @@ def main() -> None:
     mhd = MhdData(cfg.data_path / "muram-simulation", nx=cfg.nx, ny=cfg.ny, nz=cfg.nz)
     with contextlib.redirect_stdout(io.StringIO()):
         mhd.load_step(args.step, z_max=cfg.z_max, read_horizontal_field=True)
-    logtau = compute_logtau500(mhd, dz_km=cfg.dz_km)
+    logtau = mhd.compute_optical_depth(dz=cfg.dz_km * u.km)
     q = {k: mhd.data[k].to_value(u.G) for k in ("Bx", "By", "Bz")}
     ref = field_at_logtau(logtau, q, REFERENCE_LOGTAU)
     abs_b = np.sqrt(ref["Bx"] ** 2 + ref["By"] ** 2 + ref["Bz"] ** 2)
@@ -205,7 +205,7 @@ def main() -> None:
 
     T = mhd.data["T"].to_value(u.K)
     v_los = -mhd.data["Vz"].to_value(u.km / u.s)  # km/s, positive = redshift (NICOLE's convention)
-    G = NEW_LOGTAU_GRID
+    G = LOGTAU500_GRID
     cols = {k: np.empty((1, len(pixels), G.size)) for k in ("T", "v", "Bz", "Bx", "By")}
     sources = (("T", T), ("v", v_los), ("Bz", q["Bz"]), ("Bx", q["Bx"]), ("By", q["By"]))
     for n, (ix, iy) in enumerate(pixels):

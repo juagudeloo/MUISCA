@@ -18,7 +18,7 @@ Key dependencies: `torch`, `astropy`, `scipy`, `h5py`, `matplotlib`, `tqdm`.
 
 **Compute normalization stats (required before first training run):**
 ```bash
-python scripts/compute_normalization_stats.py --min_step 60 --max_step 200
+python scripts/compute_normalization_stats.py --steps 110 120 130 140   # training steps only
 ```
 
 **Run ablation study (main training entry point):**
@@ -122,12 +122,12 @@ Physics approximations live in `utils/physics_utils.py` (`ApproxInversions`):
 
 ### Real Observation Pipeline
 
-`utils/modest_data.py` (`ModestData`) handles end-to-end loading of Hinode/SP MODEST observations: deconvolution, optional upsampling/smoothing, and polarization masking before passing to the trained model. Analysis on real data is done via `scripts/analysis/modest_analysis.py` which uses `utils/analysis.py` (`ModestDiagnosticPlots`). Distribution analysis (histograms of Stokes and MHD values) is in `scripts/analysis/distributions_analysis.py`.
+`utils/modest_data.py` (`ModestData`) loads the Hinode/SP MODEST observations: the observed I, Q, U, V on their own 0.32″ grid, times one factor that sets the quiet-Sun continuum to 1 (the HSRA reference of the training profiles), with optional polarization masking. Raw Hinode signs are kept (they match NICOLE's). Analysis on real data is done via `scripts/analysis/modest_analysis.py` which uses `utils/analysis.py` (`ModestDiagnosticPlots`). Distribution analysis (histograms of Stokes and MHD values) is in `scripts/analysis/distributions_analysis.py`.
 
 ### Key Data Paths (hardcoded in TrainingConfig)
 
-- MURaM simulation: `/scratchsan/observatorio/juagudeloo/Tesis_maestria_OAN/data/muram-simulation/`
-- MODEST/Hinode: `/scratchsan/observatorio/juagudeloo/Tesis_maestria_OAN/data/hinode-MODEST/`
+- MURaM simulation: `data/muram-simulation/` (`stokes_<step>_nicole_tau500.npy`, `atmos_<step>_tau500.npz`; steps 110–140 train, 150 validation, 198 test)
+- MODEST/Hinode: `data/hinode-MODEST/`
 - Normalization stats: `data/normalization_stats/mhd_normalization.json`, `stokes_normalization.json`
 - Caches: `.muram_cache/`, `.modest_cache/`, `.muram_balanced_cache/` (Bz-balanced fine-tuning)
 

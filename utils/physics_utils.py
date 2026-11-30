@@ -366,7 +366,6 @@ class ApproxInversions:
         self,
         cont_indices: List[int] = [108, 109, 110, 111],
         continuum_wavelength: Optional[u.Quantity] = None,
-        hsra_normalized: bool = True,
     ) -> u.Quantity:
         """Brightness temperature of the Stokes I continuum (exact Planck inversion).
 
@@ -386,14 +385,9 @@ class ApproxInversions:
                 Fe I 6301.5 A.
             continuum_wavelength: Wavelength where the Planck function is inverted.
                 ``None`` uses the mean wavelength of ``cont_indices``.
-            hsra_normalized: Must be True. The inversion is only meaningful for
-                HSRA-normalized profiles.
 
         Returns:
             Temperature map, shape ``(nx, ny)``, in K. Also stored in ``self.temperature``.
-
-        Raises:
-            ValueError: If ``hsra_normalized`` is False.
 
         Note:
             Assumes LTE (``I_c = B_lambda(T)``) and disk centre (mu ~ 1). Being a brightness
@@ -411,12 +405,6 @@ class ApproxInversions:
             >>> round(float(inv.compute_temperature_blackbody().to_value(u.K)[0, 0]))   # at 6303.2 A
             6126
         """
-        if not hsra_normalized:
-            raise ValueError(
-                "compute_temperature_blackbody needs profiles normalized to the HSRA "
-                "disk-centre continuum (NICOLE 'Continuum reference = 1')."
-            )
-
         if continuum_wavelength is None:
             continuum_wavelength = np.mean(self.wavelength[cont_indices]) * u.Angstrom
 

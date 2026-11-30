@@ -7,8 +7,7 @@ the paper is typed by hand:
   - tab:modest_T, tab:modest_vlos, tab:modest_blos: correlation and RRMSE against the SPINOR 2D
     inversions, read from the `paired_pixel` rows of
     images/analysis/modest/cropped/<region>/<model>/metrics_summary.csv
-    (written by tools/generate_analysis.sh --run modest --downsample-prediction-input 1
-    --modest-pred-blos-invert-sign 1).
+    (written by tools/generate_analysis.sh --run modest).
   - tab:chi2 (chi2_I and chi2_V side by side, full width): median chi2 of the NICOLE re-synthesis against the observed Stokes,
     over the pixels shared by all models, with its 95% bootstrap interval, read from
     output/synthesis/<experiment>/modest/<region>/pixel_comparison/cross_model_chi2.json
@@ -130,8 +129,7 @@ def load_modest_metrics() -> dict:
         The metrics.
 
     Raises:
-        ValueError: If a combination has no paired-pixel row (the MODEST analysis was not run
-            with ``--downsample-prediction-input 1``).
+        ValueError: If a combination has no paired-pixel row.
 
     Examples:
         >>> m = load_modest_metrics()  # doctest: +SKIP
@@ -150,8 +148,8 @@ def load_modest_metrics() -> dict:
                for t in LOGTAUS if (r, m, p, t) not in metrics]
     if missing:
         raise ValueError(
-            f"No paired-pixel metrics for {missing[:3]} ... ({len(missing)} in total). Was the "
-            "MODEST analysis run with --downsample-prediction-input 1?"
+            f"No paired-pixel metrics for {missing[:3]} ... ({len(missing)} in total); run the "
+            "MODEST analysis first."
         )
     return metrics
 

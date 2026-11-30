@@ -5,12 +5,6 @@ of a reference that does not depend on any model: SPINOR's B cos(gamma) at
 log tau = 0 for MODEST, or MURaM's own Bz for MURaM. A few pixels are drawn from each
 field bin, so every model flavor is compared on the same pixels.
 
-Note:
-    For MURaM the reference uses the legacy Rosseland tau scale
-    (:meth:`utils.muram_data.MhdData.compute_optical_depth`) on the fixed grid
-    log tau = -2.0 to 0.0, not the tau_500 scale of the current training data. This
-    only affects which pixels are drawn.
-
 Examples:
     Select and save pixels for a MODEST region (needs the MODEST files)::
 
@@ -25,24 +19,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
-import astropy.units as u
 import matplotlib.pyplot as plt
 import numpy as np
 
 from scripts.base_training import TrainingConfig
 from utils.cache_manage import ModestDataCache
 from utils.modest_data import ModestData
-from utils.muram_data import MhdData
 from utils.synthesis import SynthesisConfig
 
-# Fixed, model-independent tau grid used only for MURaM pixel stratification --
-# deliberately NOT the same grid utils.synthesis.PredictionExporter uses for the
-# NICOLE .model files (that one is each model checkpoint's own predicted tau
-# grid). Using a fixed grid here, independent of any model, is what guarantees
-# two different --model-type runs with the same --seed get an identical pixel
-# selection (mirrors the SPINOR case, which is likewise independent of the
-# model's own predicted grid).
-_MURAM_CANONICAL_LOGTAU = np.arange(-2.0, 0.05, 0.1)
 
 
 @dataclass
@@ -67,28 +51,24 @@ class PixelSamplingResult:
     bin_values: list[float]             # Per-pixel true |B_LOS| values for selected pixels
     tau_index: int                      # Index of the deepest level in the SPINOR tau grid
     logtau_value: float                 # SPINOR tau value at tau_index (not a model's grid)
-    abs_bz_map: np.ndarray              # (pred_nx, pred_ny) |B_LOS| map, upsampled from SPINOR
+    abs_bz_map: np.ndarray              # (pred_nx, pred_ny) |B_LOS| map (G)
     pred_nx: int
     pred_ny: int
 
 
 def _abs_bz_map_from_modest(cfg: SynthesisConfig) -> tuple[np.ndarray, int, int, int, float]:
-    """|B_LOS| map from SPINOR's deepest node, repeated to the model's input grid if it is upsampled.
+    """|B_LOS| map from SPINOR's deepest node, on the observed grid (the model's input grid).
 
     Returns ``(abs_bz_map, pred_nx, pred_ny, tau_index, logtau_value)``.
     """
     # Load MODEST data (auto-builds the SPINOR atmosphere) — no model inference needed.
-    modest = ModestData(
-        circular_polarization_threshold=cfg.polarization_threshold,
-        stokes_v_multiplier=cfg.stokes_v_multiplier,
-    )
+    modest = ModestData(circular_polarization_threshold=cfg.polarization_threshold)
     modest_cache = ModestDataCache(cache_dir=cfg.modest_cache_dir)
     modest_data = modest.load_all(
         region_bounds=tuple(cfg.crop_bounds) if cfg.crop_bounds is not None else None,
         apply_mask=cfg.apply_polarization_mask,
         cache=modest_cache,
         use_cache=cfg.use_modest_cache,
-        prediction_input_mode=cfg.prediction_input_mode,
     )
 
     # Deepest SPINOR tau level (its grid is coarser than a model's prediction grid,
@@ -98,51 +78,23 @@ def _abs_bz_map_from_modest(cfg: SynthesisConfig) -> tuple[np.ndarray, int, int,
     deepest_tau = tau_values[-1]
     tau_index = len(tau_values) - 1
     logtau_value = float(deepest_tau)
-    blos_native = modest_data["spinor_atm"]["Blos"][deepest_tau]
-
-    # Upsample the native-resolution SPINOR map to match the model's prediction grid
-    # (e.g. 2x per axis under the default upsampling_factor) — no transpose needed,
-    # axis 0 <-> axis 0 and axis 1 <-> axis 1 already align between the two grids.
-    pred_nx, pred_ny = modest_data["prediction_stokes"]["I"].shape[:2]
-    sy, sx = blos_native.shape
-    if (sy, sx) != (pred_nx, pred_ny):
-        if pred_nx % sy or pred_ny % sx:
-            raise ValueError(
-                f"Cannot upsample SPINOR Blos grid {(sy, sx)} to prediction grid "
-                f"{(pred_nx, pred_ny)}: not an integer ratio"
-            )
-        fy, fx = pred_nx // sy, pred_ny // sx
-        blos_native = np.repeat(np.repeat(blos_native, fy, axis=0), fx, axis=1)
-    abs_bz_map = np.abs(blos_native)
+    abs_bz_map = np.abs(modest_data["spinor_atm"]["Blos"][deepest_tau])
+    pred_nx, pred_ny = abs_bz_map.shape
     return abs_bz_map, pred_nx, pred_ny, tau_index, logtau_value
 
 
 def _abs_bz_map_from_muram(cfg: SynthesisConfig) -> tuple[np.ndarray, int, int, int, float]:
-    """|Bz| map of a MURaM step at log tau = 0 on the legacy Rosseland scale (fixed grid).
+    """|Bz| (G) of a MURaM step at log tau_500 = 0, from its training atmosphere file.
 
     Returns ``(abs_bz_map, pred_nx, pred_ny, tau_index, logtau_value)``.
     """
-    train_cfg = TrainingConfig()
-    data_path = Path(train_cfg.data_path)
-
-    mhd = MhdData(
-        data_path=data_path / "muram-simulation",
-        nx=train_cfg.nx,
-        ny=train_cfg.ny,
-        nz=train_cfg.nz,
-    )
-    mhd.load_step(step=cfg.muram_step, z_max=train_cfg.z_max)
-    mhd.load_opacity_table(kappa_path=data_path / train_cfg.kappa_path)
-    mhd.compute_optical_depth(dz=train_cfg.dz_km * u.km)
-    mhd.remap_to_optical_depth(_MURAM_CANONICAL_LOGTAU, quantities=["Bz"])
-
-    tau_index = len(_MURAM_CANONICAL_LOGTAU) - 1
-    logtau_value = float(_MURAM_CANONICAL_LOGTAU[tau_index])
-    bz = mhd.od_data["Bz"]
-    bz = bz.value if hasattr(bz, "value") else bz
-    abs_bz_map = np.abs(np.asarray(bz[:, :, tau_index], dtype=np.float64))
+    path = Path(TrainingConfig().data_path) / "muram-simulation" / f"atmos_{cfg.muram_step}_tau500.npz"
+    with np.load(path) as atmos:
+        logtau = np.asarray(atmos["logtau"], dtype=np.float64)
+        tau_index = int(np.argmin(np.abs(logtau)))
+        abs_bz_map = np.abs(np.asarray(atmos["Bz"][:, :, tau_index], dtype=np.float64))
     pred_nx, pred_ny = abs_bz_map.shape
-    return abs_bz_map, pred_nx, pred_ny, tau_index, logtau_value
+    return abs_bz_map, pred_nx, pred_ny, tau_index, float(logtau[tau_index])
 
 
 def sample_pixels_by_abs_bz(
