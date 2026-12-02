@@ -101,20 +101,21 @@ The PSF (`spatial_psf`, the 0.16″ Hinode PSF resampled to the 25 km MURaM grid
 ### Loss Function
 
 ```
-Total = MSE + λ_WFA × WFA_loss + λ_Doppler × Doppler_loss + λ_Temp × Temp_loss
+Total = MSE + λ_WFA × WFA_loss + λ_Doppler × Doppler_loss + λ_MDI × MDI_loss + λ_Temp × Temp_loss
 ```
 Each physics term is an RRMSE between the prediction at one node and the approximation of the same pixel. The Bz tail parameters loaded from the normalizer are not used by any loss term.
 
 Physics approximations live in `utils/physics_utils.py` (`ApproxInversions`):
 - **WFA**: relates Stokes V amplitude to B_LOS via Landé g-factor
 - **Doppler**: line core shift → V_LOS
+- **MDI**: Fourier phase of I ± V around Fe I 6301.5 Å (MDI/HMI scheme, calibrated with a lookup table) → V_LOS
 - **Black-body**: continuum intensity → temperature
 
 ### Training Pipeline
 
 `scripts/base_training.py` defines `TrainingConfig` (dataclass with all hyperparameters and data paths) and the training loop functions `train_epoch()`, `train_one_step()`, `validate()`, and `MetricsLogger` (CSV logging). Each epoch visits the training steps in a random order and makes one full pass over each step's pixels before moving to the next (batches of different steps are not mixed). The validation loss includes the physics terms from epoch 1; the saved model is the last epoch (`final_model.pth`).
 
-`scripts/experiments/ablation_study.py` runs 5 configurations: all physics terms, WFA only, Doppler only, Temperature only, and no physics (baseline).
+`scripts/experiments/ablation_study.py` runs 6 configurations: all physics terms, WFA only, Doppler only, MDI only, Temperature only, and no physics (baseline).
 
 ### Fine-Tuning Pipeline
 

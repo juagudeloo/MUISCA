@@ -228,8 +228,8 @@ class BalancedTrainDataCache:
             mhd_targets: Normalized targets, ``(n, 3 n_tau)``.
             spatial_indices: Pixel ``(x, y)`` per sample, ``(n, 2)``.
             approx_data: The step's ``(nx, ny)`` approximation maps, indexed by the
-                samples' ``spatial_indices``; must hold ``"blos"`` (G), ``"vlos"`` (km/s) and
-                ``"temp"`` (K). Other keys are ignored.
+                samples' ``spatial_indices``; must hold ``"blos"`` (G), ``"vlos"`` and
+                ``"vlos_mdi"`` (km/s) and ``"temp"`` (K). Other keys are ignored.
             extra_metadata: JSON-serializable info stored in the manifest entry.
 
         Returns:
@@ -242,7 +242,7 @@ class BalancedTrainDataCache:
         Examples:
             >>> import tempfile
             >>> c = BalancedTrainDataCache(tempfile.mkdtemp()); c.reset({}, "h")
-            >>> approx = {k: np.zeros((2, 2)) for k in ("blos", "vlos", "temp")}
+            >>> approx = {k: np.zeros((2, 2)) for k in ("blos", "vlos", "vlos_mdi", "temp")}
             >>> _ = c.save_step(110, "h", np.zeros((3, 2, 5)), np.zeros((3, 6)), np.zeros((3, 2)), approx)
             >>> c.has_step(110, "h"), c.manifest["total_selected"]
             (True, 3)
@@ -270,7 +270,7 @@ class BalancedTrainDataCache:
             )
 
             ap = f.create_group("approximations")
-            for key in ("blos", "vlos", "temp"):
+            for key in ("blos", "vlos", "vlos_mdi", "temp"):
                 if key not in approx_data:
                     raise KeyError(f"Missing approximation key '{key}' for balanced cache step {step}")
                 ap.create_dataset(
@@ -332,6 +332,7 @@ class BalancedTrainDataCache:
             approx_data = {
                 "blos": np.asarray(f["approximations"]["blos"][:], dtype=np.float32),
                 "vlos": np.asarray(f["approximations"]["vlos"][:], dtype=np.float32),
+                "vlos_mdi": np.asarray(f["approximations"]["vlos_mdi"][:], dtype=np.float32),
                 "temp": np.asarray(f["approximations"]["temp"][:], dtype=np.float32),
             }
         return stokes_input, mhd_targets, spatial_indices, approx_data

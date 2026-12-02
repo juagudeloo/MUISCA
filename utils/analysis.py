@@ -59,12 +59,13 @@ MODEL_DISPLAY_NAMES = {
     "no_physics": "Baseline",
     "wfa_only": "WFA",
     "doppler_only": "Doppler",
+    "mdi_only": "MDI",
     "black_body_only": "Black Body",
 }
 
 # Fixed left-to-right/top-to-bottom order for multi-model comparison figures, independent of
 # whatever order --model-types was given in on the command line.
-MODEL_CANONICAL_ORDER = ("no_physics", "wfa_only", "doppler_only", "black_body_only")
+MODEL_CANONICAL_ORDER = ("no_physics", "wfa_only", "doppler_only", "mdi_only", "black_body_only")
 
 
 def display_name(model_type: str) -> str:
@@ -528,6 +529,7 @@ class AnalysisModelPipeline:
             lambda_wfa = 0.0
             lambda_doppler = 0.0
             lambda_temp = 0.0
+            lambda_mdi = 0.0
             stokes_channels = None
 
             if config_path.exists():
@@ -539,6 +541,7 @@ class AnalysisModelPipeline:
                     lambda_wfa = float(phys_cfg.get("lambda_wfa", 0.0))
                     lambda_doppler = float(phys_cfg.get("lambda_doppler", 0.0))
                     lambda_temp = float(phys_cfg.get("lambda_temp", 0.0))
+                    lambda_mdi = float(phys_cfg.get("lambda_mdi", 0.0))
                     saved_channels = raw_cfg.get("data_config", {}).get("stokes_channels")
                     stokes_channels = None if saved_channels is None else tuple(saved_channels)
                 except Exception:
@@ -551,6 +554,8 @@ class AnalysisModelPipeline:
                 color = "orange"
             elif experiment_key.startswith("doppler_only"):
                 color = "green"
+            elif experiment_key.startswith("mdi_only"):
+                color = "teal"
             elif experiment_key.startswith("black_body_only"):
                 color = "red"
             elif experiment_key.startswith("all_physics_terms"):
@@ -567,6 +572,7 @@ class AnalysisModelPipeline:
                 "lambda_wfa": lambda_wfa,
                 "lambda_doppler": lambda_doppler,
                 "lambda_temp": lambda_temp,
+                "lambda_mdi": lambda_mdi,
                 "stokes_channels": stokes_channels,
                 "label": f"{experiment_key} ({self.experiment_root})",
                 "color": color,
@@ -611,6 +617,8 @@ class AnalysisModelPipeline:
                 return value.replace("wfa-lambda-", "wfa_only-lambda-", 1)
             if value.startswith("doppler-lambda-"):
                 return value.replace("doppler-lambda-", "doppler_only-lambda-", 1)
+            if value.startswith("mdi-lambda-"):
+                return value.replace("mdi-lambda-", "mdi_only-lambda-", 1)
             if value.startswith("black-body-lambda-"):
                 return value.replace("black-body-lambda-", "black_body_only-lambda-", 1)
             if value.startswith("black_body-lambda-"):
@@ -619,6 +627,8 @@ class AnalysisModelPipeline:
                 return "wfa_only"
             if value == "doppler":
                 return "doppler_only"
+            if value == "mdi":
+                return "mdi_only"
             if value in {"black-body", "black_body"}:
                 return "black_body_only"
             if value == "all_physics":
@@ -690,6 +700,8 @@ class AnalysisModelPipeline:
             "lambda_wfa": float(phys_cfg["lambda_wfa"]),
             "lambda_doppler": float(phys_cfg["lambda_doppler"]),
             "lambda_temp": float(phys_cfg["lambda_temp"]),
+            "lambda_mdi": float(phys_cfg["lambda_mdi"]),
+            "mdi_target_logtau": phys_cfg["mdi_target_logtau"],
             "blos_physics_mode": phys_cfg["blos_physics_mode"],
             "blos_target_logtau": phys_cfg["blos_target_logtau"],
             "vlos_physics_mode": phys_cfg["vlos_physics_mode"],
@@ -761,6 +773,7 @@ class AnalysisModelPipeline:
             lambda_wfa=config["lambda_wfa"],
             lambda_doppler=config["lambda_doppler"],
             lambda_temp=config["lambda_temp"],
+            lambda_mdi=config.get("lambda_mdi", 0.0),
         ).to(self.device)
 
         model.load_state_dict(checkpoint["model_state_dict"])

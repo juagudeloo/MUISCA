@@ -2,7 +2,7 @@
 
 Synthetic, CPU-only tests of the configuration defaults, the physics gate, the training
 pass and the metric helpers, plus strict xfails for behaviour not implemented yet: the fixed
-train/validation split, the MURaM test metrics and the MDI flavor.
+train/validation split and the MURaM test metrics.
 """
 import contextlib
 import io
@@ -250,8 +250,6 @@ def test_model_is_built_from_the_configuration(tmp_path):
     assert model(torch.zeros(2, 4, 112)).shape == (2, 135)
 
 
-@pytest.mark.xfail(strict=True, reason="Not implemented: an mdi_only flavor with its own "
-                   "lambda and comparison node.")
 def test_ablation_offers_the_mdi_flavor():
     """The ablation CLI accepts ``--experiments mdi_only``, ``--lambda_mdi`` and ``--mdi_target_logtau``."""
     out = subprocess.run([sys.executable, str(ROOT / "scripts" / "experiments" / "ablation_study.py"), "--help"],

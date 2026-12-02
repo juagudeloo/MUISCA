@@ -12,12 +12,12 @@ cd "${MUISCA_ROOT}" || exit 1
 # ==============================================================================
 
 # Shared model selection (space-separated list)
-# Base options: all, no_physics, wfa_only, doppler_only, black_body_only, all_physics_terms
+# Base options: all, no_physics, wfa_only, doppler_only, mdi_only, black_body_only, all_physics_terms
 # Lambda variants must match experiment keys, e.g. wfa_only-lambda-0_01
 # With 2+ models, both muram_analysis.py and modest_analysis.py also generate the combined
 # multi-model comparison figures (jointplots 2x2, images 2x(1+N)) under a "combined/"
 # subdirectory, in addition to the usual per-model plots.
-MODEL_TYPES="no_physics wfa_only doppler_only black_body_only"
+MODEL_TYPES="no_physics wfa_only doppler_only mdi_only black_body_only"
 EXPERIMENT_ROOT="experiment_110_to_130-step_size_10-normal"
 
 # Runtime control

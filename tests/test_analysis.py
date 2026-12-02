@@ -1,8 +1,7 @@
 """Tests for utils/analysis.py: metrics, labels, MODEST geometry and multi-model figures.
 
 The metrics feed the paper's tables, so they are checked against direct numpy formulas.
-Strict xfails mark behaviour not implemented yet: the MDI flavor's name and order and
-five-model comparison figures.
+Strict xfails mark behaviour not implemented yet: five-model comparison figures.
 """
 from pathlib import Path
 
@@ -128,7 +127,8 @@ def test_runtime_config_replays_the_degradation_a_run_was_trained_with(tmp_path)
     import json
     pipe = AnalysisModelPipeline("cpu", tmp_path)
     base = {"lambda_wfa": 0.0, "lambda_doppler": 0.0, "lambda_temp": 0.0}
-    physics = {"lambda_wfa": 10.0, "lambda_doppler": 0.0, "lambda_temp": 0.0,
+    physics = {"lambda_wfa": 10.0, "lambda_doppler": 0.0, "lambda_temp": 0.0, "lambda_mdi": 0.0,
+               "mdi_target_logtau": -1.0,
                "blos_physics_mode": "single_height", "blos_target_logtau": -0.8,
                "vlos_physics_mode": "single_height", "vlos_target_logtau": -1.0,
                "temp_physics_mode": "single_height", "temp_target_logtau": 0.0,
@@ -180,8 +180,6 @@ def test_pipeline_loads_a_four_channel_checkpoint(tmp_path):
 # --- Not implemented yet -------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="Not implemented: the MDI flavor appears in every "
-                   "figure and table with its own name, after the Doppler flavor.")
 def test_mdi_flavor_has_a_display_name_and_a_place_in_the_order():
     """``mdi_only`` is shown as "MDI" and sits right after ``doppler_only`` in the canonical order."""
     assert analysis.display_name("mdi_only") == "MDI"

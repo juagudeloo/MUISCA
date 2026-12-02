@@ -6,6 +6,8 @@ one chosen optical depth:
 
 * weak-field approximation (WFA): Stokes V vs dI/dlambda of Fe I 6301.5 A gives B_LOS (G);
 * Doppler: the centre of a Gaussian fitted to Stokes I of Fe I 6301.5 A gives v_LOS (km/s);
+* MDI: the phase of the first Fourier coefficient of I + V and I - V around Fe I 6301.5 A
+  (the MDI/HMI scheme) gives v_LOS (km/s);
 * black body: exact Planck inversion of the continuum gives a brightness temperature (K).
 
 The module-level helpers reproduce NICOLE's HSRA disk-centre continuum (``conhsra``), which
@@ -44,6 +46,57 @@ HSRA_REFERENCE_WAVELENGTH = 6302.0 * u.Angstrom
 
 # Identifies the black-body algorithm in cache signatures; change it whenever the math changes.
 TEMP_BB_METHOD = "planck_exact_hsra"
+
+# Period (A) of the MDI-like Fourier window around Fe I 6301.5 A: it covers the line and its
+# wings and stays clear of Fe I 6302.5 A and of the blue end of the Hinode grid.
+MDI_PERIOD_AA = 0.6
+# Identifies the MDI-like velocity algorithm in cache signatures; change it whenever the math changes.
+VLOS_MDI_METHOD = f"mdi_phase_T{MDI_PERIOD_AA}_lut"
+SPEED_OF_LIGHT_KMS = 299792.458
+
+
+def mdi_phase_velocity(profiles: np.ndarray, wavelength: np.ndarray, line_center: float,
+                       period: float = MDI_PERIOD_AA) -> np.ndarray:
+    """Line-of-sight velocity from the phase of the first Fourier coefficient of absorption profiles.
+
+    Over the window ``|lambda - line_center| <= period / 2``::
+
+        a1 = sum (-P) cos(2 pi (lambda - line_center) / period),
+        b1 = sum (-P) sin(2 pi (lambda - line_center) / period),
+        v  = (c / line_center) (period / 2 pi) atan2(b1, a1),
+
+    with the cosine and sine made zero-mean over the window, so the continuum level drops
+    out. Positive is a redshift.
+
+    Args:
+        profiles: Profiles ``(..., n_wl)`` in continuum units (I, or I + V and I - V).
+        wavelength: Wavelength axis in A, ``(n_wl,)``.
+        line_center: Rest wavelength of the line in A.
+        period: Window period in A.
+
+    Returns:
+        Velocities in km/s, shape ``profiles.shape[:-1]`` (uncalibrated; see
+        :meth:`ApproxInversions.compute_vlos_mdi`).
+
+    Examples:
+        >>> wl = np.arange(6300.9, 6302.1, 0.0215)
+        >>> line = 1 - 0.6 * np.exp(-(wl - 6301.5 * (1 + 1.0 / SPEED_OF_LIGHT_KMS)) ** 2 / (2 * 0.05 ** 2))
+        >>> round(float(mdi_phase_velocity(line, wl, 6301.5)), 2)      # 1 km/s redshift, uncalibrated
+        0.99
+    """
+    wavelength = np.asarray(wavelength, dtype=np.float64)
+    window = np.abs(wavelength - line_center) <= period / 2
+    phase = 2 * np.pi * (wavelength[window] - line_center) / period
+    cos_w, sin_w = np.cos(phase), np.sin(phase)
+    cos_w, sin_w = cos_w - cos_w.mean(), sin_w - sin_w.mean()
+    dip = -np.asarray(profiles, dtype=np.float64)[..., window]
+    a1, b1 = dip @ cos_w, dip @ sin_w
+    return SPEED_OF_LIGHT_KMS / line_center * period / (2 * np.pi) * np.arctan2(b1, a1)
+
+
+def _shift_profile(profile: np.ndarray, wavelength: np.ndarray, delta_aa: float) -> np.ndarray:
+    """``profile`` moved by ``delta_aa`` A along ``wavelength`` (linear interpolation, edges held)."""
+    return np.interp(wavelength - delta_aa, wavelength, profile)
 
 # Coefficients of NICOLE's `conhsra` polynomial fit to the HSRA disk-centre continuum, segment
 # 6250 <= lambda < 8300 A (NICOLE/forward/forward.f90, array c4; max error 0.125 %). Lambda in
@@ -149,6 +202,7 @@ class ApproxInversions:
         lande_factor: Effective Landé factor of that line (1.67 for Fe I 6301.5 A).
         blos: Last WFA map, Quantity in G, or None.
         vlos: Last Doppler map, Quantity in km/s, or None.
+        vlos_mdi: Last MDI-like map, Quantity in km/s, or None.
         temperature: Last black-body map, Quantity in K, or None.
 
     Examples:
@@ -191,6 +245,7 @@ class ApproxInversions:
         # Computed inversions (initialized as None)
         self.blos: Optional[np.ndarray] = None
         self.vlos: Optional[np.ndarray] = None
+        self.vlos_mdi: Optional[np.ndarray] = None
         self.temperature: Optional[np.ndarray] = None
     
     def compute_blos_wfa(self, wl_range: List[int]) -> u.Quantity:
@@ -362,6 +417,61 @@ class ApproxInversions:
         self.vlos = vlos_map * u.km / u.s
         return self.vlos
     
+    def compute_vlos_mdi(self, period: float = MDI_PERIOD_AA) -> u.Quantity:
+        """v_LOS with the MDI/HMI scheme: Fourier phase of I + V and I - V, averaged, then calibrated.
+
+        For each circular polarization (I + V and I - V) :func:`mdi_phase_velocity` gives a
+        velocity; their mean cancels the opposite Zeeman shifts of the two components. The
+        phase estimate is not exactly linear in the shift, so it is calibrated with a lookup
+        table, as HMI does: the mean I profile of the map, re-centred to zero measured
+        velocity, is shifted by known velocities from -8 to 8 km/s, and the measured-to-true
+        relation is inverted by interpolation. Positive is a redshift, the convention of the
+        training target, SPINOR and :meth:`compute_vlos_doppler`. The table spans
+        -12 to 12 km/s (the phase wraps at about +-14 km/s for the 0.6 A period); pixels
+        outside it are NaN, which the loss skips.
+
+        Args:
+            period: Window period in A (:data:`MDI_PERIOD_AA`).
+
+        Returns:
+            v_LOS map, shape ``(nx, ny)``, in km/s. Also stored in ``self.vlos_mdi``.
+
+        Raises:
+            KeyError: If I or V is missing.
+            ValueError: If the measured velocity is not monotonic over the table.
+
+        Examples:
+            >>> import numpy as np
+            >>> import astropy.units as u
+            >>> from utils.hinode_wavelengths import hinode_wavelength_grid
+            >>> wl = hinode_wavelength_grid()
+            >>> I = 1 - 0.6 * np.exp(-(wl - 6301.52) ** 2 / (2 * 0.05 ** 2))   # 20 mA redshift
+            >>> inv = ApproxInversions({"I": I[None, None], "V": np.zeros((1, 1, wl.size))}, wl,
+            ...                        6301.5 * u.Angstrom, 1.67)
+            >>> round(float(inv.compute_vlos_mdi().to_value(u.km / u.s)[0, 0]), 2)
+            0.95
+        """
+        I = np.asarray(self.stokes["I"], dtype=np.float64)
+        V = np.asarray(self.stokes["V"], dtype=np.float64)
+        wl = self.wavelength
+        l0 = float(self.central_wavelength.to_value(u.Angstrom))
+        raw = 0.5 * (mdi_phase_velocity(I + V, wl, l0, period) + mdi_phase_velocity(I - V, wl, l0, period))
+
+        reference = np.nanmean(I.reshape(-1, I.shape[-1]), axis=0)
+        for _ in range(3):   # re-centre the reference to zero measured velocity
+            v_ref = float(mdi_phase_velocity(reference, wl, l0, period))
+            reference = _shift_profile(reference, wl, -v_ref * l0 / SPEED_OF_LIGHT_KMS)
+        v_true = np.linspace(-12.0, 12.0, 241)
+        v_measured = np.array([
+            mdi_phase_velocity(_shift_profile(reference, wl, v * l0 / SPEED_OF_LIGHT_KMS), wl, l0, period)
+            for v in v_true
+        ])
+        if not np.all(np.diff(v_measured) > 0):
+            raise ValueError("The MDI calibration is not monotonic; check the period and the reference profile.")
+        calibrated = np.interp(raw, v_measured, v_true, left=np.nan, right=np.nan)
+        self.vlos_mdi = calibrated * u.km / u.s
+        return self.vlos_mdi
+
     def compute_temperature_blackbody(
         self,
         cont_indices: List[int] = [108, 109, 110, 111],

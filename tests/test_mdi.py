@@ -1,4 +1,4 @@
-"""Targets for the HMI/MDI-like velocity approximation and its loss term.
+"""Tests for the HMI/MDI-like velocity approximation and its loss term.
 
 The approximation follows the MDI/HMI algorithm (Couvidat et al.): the first Fourier
 coefficients of I + V and I - V over a window around Fe I 6301.5 A give a phase, the
@@ -7,8 +7,6 @@ their mean, corrected with a lookup table built by shifting the mean MURaM profi
 known velocities. Positive is a redshift, the convention of the training target, SPINOR
 and the Doppler approximation.
 
-Every test is a strict xfail until ``compute_vlos_mdi``, ``VLOS_MDI_METHOD`` and the
-``mdi`` loss term exist.
 """
 import contextlib
 import io
@@ -21,7 +19,6 @@ import torch
 from utils.hinode_wavelengths import hinode_wavelength_grid
 from utils.physics_utils import ApproxInversions
 
-TARGET = "Not implemented: MDI-like velocity flavor."
 WL = hinode_wavelength_grid()
 LAMBDA0 = 6301.5012
 C_KMS = 299792.458
@@ -42,7 +39,6 @@ def _mdi(I: np.ndarray, V: np.ndarray) -> float:
     return float(inv.compute_vlos_mdi().to_value(u.km / u.s)[0, 0])
 
 
-@pytest.mark.xfail(strict=True, reason=TARGET)
 @pytest.mark.parametrize("v_kms", [-1.5, 0.0, 1.0])
 def test_mdi_recovers_a_known_shift_with_the_redshift_sign(v_kms):
     """A line shifted by v (km/s) gives v back within 50 m/s, positive for a redshift."""
@@ -50,7 +46,6 @@ def test_mdi_recovers_a_known_shift_with_the_redshift_sign(v_kms):
     assert _mdi(I, V) == pytest.approx(v_kms, abs=0.05)
 
 
-@pytest.mark.xfail(strict=True, reason=TARGET)
 def test_mdi_is_insensitive_to_zeeman_splitting():
     """Splitting the line into its two circular components (a longitudinal field) does not change v.
 
@@ -64,7 +59,6 @@ def test_mdi_is_insensitive_to_zeeman_splitting():
     assert _mdi(I1, V1) == pytest.approx(_mdi(I0, V0), abs=0.05)
 
 
-@pytest.mark.xfail(strict=True, reason=TARGET)
 def test_mdi_method_tag_is_part_of_both_cache_signatures():
     """A ``VLOS_MDI_METHOD`` tag exists and enters both cache signatures, so a change of algorithm rebuilds the caches."""
     from scripts.base_training import TrainingConfig, build_balanced_cache_signature, build_cache_config_signature
@@ -74,7 +68,6 @@ def test_mdi_method_tag_is_part_of_both_cache_signatures():
     assert VLOS_MDI_METHOD in build_balanced_cache_signature(cfg, [110]).values()
 
 
-@pytest.mark.xfail(strict=True, reason=TARGET)
 def test_mdi_loss_term_is_weighted_logged_and_sends_gradients(tmp_path):
     """With ``lambda_mdi`` > 0 the loss gains an ``mdi`` term that is logged and moves the network's weights.
 

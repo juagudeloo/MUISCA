@@ -25,7 +25,7 @@ cd "${MUISCA_ROOT}" || exit 1
 # SYNTHESIS CONFIGURATION
 # ==============================================================================
 EXPERIMENT_ROOT="experiment_110_to_130-step_size_10-normal"
-MODEL_TYPES=("no_physics" "wfa_only" "doppler_only" "black_body_only")   # one or more model
+MODEL_TYPES=("no_physics" "wfa_only" "doppler_only" "mdi_only" "black_body_only")   # one or more model
                                           # variations to run. Step 0's sampling is
                                           # model-independent (SPINOR- or MURaM-ground-truth-
                                           # sourced), so every variant here gets the SAME pixel

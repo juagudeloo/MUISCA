@@ -1,7 +1,7 @@
 """Ablation study of the physics terms: trains each MUISCA flavor on the same data and compares them.
 
-Flavors: ``no_physics`` (baseline, MSE only), ``wfa_only``, ``doppler_only``,
-``black_body_only`` and ``all_physics_terms``. Giving several values to a lambda trains
+Flavors: ``no_physics`` (baseline, MSE only), ``wfa_only``, ``doppler_only``, ``mdi_only``,
+``black_body_only`` and ``all_physics_terms`` (WFA, Doppler and black body together). Giving several values to a lambda trains
 one model per value (``wfa-lambda-10``, ...). Every flavor is reseeded with the same
 ``--seed`` before its model is built, so the flavors start from the same weights and see
 the same batch order.
@@ -688,6 +688,10 @@ class ExperimentTracker:
                 doppler_start = _get_active_range(results['doppler_loss_history'])
                 if doppler_start is not None:
                     ax3.plot(epochs[doppler_start:], _series_for_log_plot(results['doppler_loss_history'][doppler_start:]), 'c--', label='Doppler', linewidth=1.5)
+            if 'mdi_loss_history' in results and any(l > 0 for l in results['mdi_loss_history']):
+                mdi_start = _get_active_range(results['mdi_loss_history'])
+                if mdi_start is not None:
+                    ax3.plot(epochs[mdi_start:], _series_for_log_plot(results['mdi_loss_history'][mdi_start:]), 'g--', label='MDI', linewidth=1.5)
             if 'temperature_loss_history' in results and any(l > 0 for l in results['temperature_loss_history']):
                 temp_start = _get_active_range(results['temperature_loss_history'])
                 if temp_start is not None:
@@ -1273,7 +1277,7 @@ def compute_tau_averaged_metrics(
             dataset, approx_data = result
 
             # Strictly require ApproxInversions outputs
-            required_keys = {"blos", "vlos", "temp"}
+            required_keys = {"blos", "vlos", "vlos_mdi", "temp"}
             if not isinstance(approx_data, dict) or not required_keys.issubset(approx_data.keys()):
                 raise KeyError(
                     f"Step {step} missing required approximation keys {required_keys}. "
@@ -1297,6 +1301,7 @@ def compute_tau_averaged_metrics(
                 blos_approx=approx_data['blos'],
                 vlos_approx=approx_data['vlos'],
                 temp_approx=approx_data['temp'],
+                mdi_approx=approx_data['vlos_mdi'],
             )
 
             for stokes_batch, _, spatial_idx_batch in dataloader:
@@ -1561,6 +1566,7 @@ def run_single_experiment(
     print(f"Training step range: {min_step} to {max_step} (step size: {step_size})")
     print(f"Lambda WFA: {config.lambda_wfa}")
     print(f"Lambda Doppler: {config.lambda_doppler}")
+    print(f"Lambda MDI: {config.lambda_mdi} (log tau {config.mdi_target_logtau})")
     print(f"Lambda Temperature: {config.lambda_temp}")
     print(f"B_LOS physics mode: {config.blos_physics_mode}")
     if config.blos_physics_mode == 'single_height':
@@ -1598,6 +1604,8 @@ def run_single_experiment(
             'lambda_wfa': config.lambda_wfa,
             'lambda_doppler': config.lambda_doppler,
             'lambda_temp': config.lambda_temp,
+            'lambda_mdi': config.lambda_mdi,
+            'mdi_target_logtau': config.mdi_target_logtau,
             'wfa_gate_mode': config.wfa_gate_mode,
             'wfa_gate_threshold': config.wfa_gate_threshold,
             'wfa_gate_patience': config.wfa_gate_patience,
@@ -1792,6 +1800,7 @@ def run_single_experiment(
     physics_loss_history = []
     wfa_loss_history = []
     doppler_loss_history = []
+    mdi_loss_history = []
     temperature_loss_history = []
     test_metrics_epochs = []
     test_correlation_history = {'blos': [], 'vlos': [], 'temp': []}
@@ -1852,6 +1861,7 @@ def run_single_experiment(
             avg_physics_loss = epoch_metrics['physics_loss']
             avg_wfa_loss = epoch_metrics['wfa_loss']
             avg_doppler_loss = epoch_metrics['doppler_loss']
+            avg_mdi_loss = epoch_metrics['mdi_loss']
             avg_temperature_loss = epoch_metrics['temperature_loss']
             
             # Store histories
@@ -1860,6 +1870,7 @@ def run_single_experiment(
             physics_loss_history.append(avg_physics_loss)
             wfa_loss_history.append(avg_wfa_loss)
             doppler_loss_history.append(avg_doppler_loss)
+            mdi_loss_history.append(avg_mdi_loss)
             temperature_loss_history.append(avg_temperature_loss)
             total_training_pixels += int(epoch_metrics.get('n_pixels_used', 0))
 
@@ -1970,6 +1981,7 @@ def run_single_experiment(
                 "train_physics_loss": avg_physics_loss,
                 "train_wfa_loss": avg_wfa_loss,
                 "train_doppler_loss": avg_doppler_loss,
+                "train_mdi_loss": avg_mdi_loss,
                 "train_temperature_loss": avg_temperature_loss,
                 "val_loss": avg_val_loss,
                 "learning_rate": current_lr,
@@ -1987,6 +1999,7 @@ def run_single_experiment(
             print(f"  Physics Loss:    {avg_physics_loss:.6f}")
             print(f"    ├─ WFA Loss:         {avg_wfa_loss:.6f}")
             print(f"    ├─ Doppler Loss:     {avg_doppler_loss:.6f}")
+            print(f"    ├─ MDI Loss:         {avg_mdi_loss:.6f}")
             print(f"    └─ Temperature Loss: {avg_temperature_loss:.6f}")
             print(f"  Validation Loss: {avg_val_loss:.6f}")
             print(f"  Learning Rate:   {current_lr:.2e}")
@@ -2141,6 +2154,7 @@ def run_single_experiment(
         'physics_loss_history': physics_loss_history,
         'wfa_loss_history': wfa_loss_history,
         'doppler_loss_history': doppler_loss_history,
+        'mdi_loss_history': mdi_loss_history,
         'temperature_loss_history': temperature_loss_history,
         'train_wfa_enabled_history': train_wfa_enabled_history,
         'wfa_gate_state': wfa_gate_state,
@@ -2167,6 +2181,8 @@ def run_single_experiment(
             'lambda_wfa': config.lambda_wfa,
             'lambda_doppler': config.lambda_doppler,
             'lambda_temp': config.lambda_temp,
+            'lambda_mdi': config.lambda_mdi,
+            'mdi_target_logtau': config.mdi_target_logtau,
             'wfa_gate_mode': config.wfa_gate_mode,
             'wfa_gate_threshold': config.wfa_gate_threshold,
             'wfa_gate_patience': config.wfa_gate_patience,
@@ -2225,6 +2241,10 @@ def main():
                        help='Weight(s) for Doppler V_LOS loss. Example: --lambda_doppler 0.1 0.01')
     parser.add_argument('--lambda_temp', type=float, nargs='+', default=[0.01],
                        help='Weight(s) for temperature loss. Example: --lambda_temp 2.0 1.0 0.5')
+    parser.add_argument('--lambda_mdi', type=float, nargs='+', default=[0.01],
+                       help='Weight(s) for the MDI-like V_LOS loss. Example: --lambda_mdi 0.5')
+    parser.add_argument('--mdi_target_logtau', type=float, default=-1.0,
+                       help='Target log(tau) of the MDI-like V_LOS term (default: -1.0)')
     parser.add_argument('--no-training-data-histograms', '--no_training_data_histograms',
                        dest='no_training_data_histograms', action='store_true',
                        help='Disable train-split histogram diagnostics (T, Vz, Bz)')
@@ -2260,7 +2280,8 @@ def main():
     
     # Experiment selection
     parser.add_argument('--experiments', type=str, nargs='+',
-                       choices=['all_physics_terms', 'wfa_only', 'doppler_only', 'black_body_only', 'no_physics', 'all'],
+                       choices=['all_physics_terms', 'wfa_only', 'doppler_only', 'mdi_only', 'black_body_only',
+                                'no_physics', 'all'],
                        default=['all'],
                        help='Which experiments to run (default: all)')
     
@@ -2498,6 +2519,7 @@ def main():
     args.lambda_wfa = _normalize_lambda_values(args.lambda_wfa)
     args.lambda_doppler = _normalize_lambda_values(args.lambda_doppler)
     args.lambda_temp = _normalize_lambda_values(args.lambda_temp)
+    args.lambda_mdi = _normalize_lambda_values(args.lambda_mdi)
 
     # Base configuration
     data_path = Path("/scratchsan/observatorio/juagudeloo/MUISCA/data/")
@@ -2522,6 +2544,7 @@ def main():
     print(f"Learning rate:      {args.learning_rate:.2e}")
     print(f"Lambda WFA:         {args.lambda_wfa}")
     print(f"Lambda Doppler:     {args.lambda_doppler}")
+    print(f"Lambda MDI:         {args.lambda_mdi} (log tau {args.mdi_target_logtau})")
     print(f"Lambda Temperature: {args.lambda_temp}")
     print(f"Physics gate mode:      {args.wfa_gate_mode}")
     if args.wfa_gate_mode == 'threshold':
@@ -2558,14 +2581,13 @@ def main():
     print("=" * 80 + "\n")
     
     selected_experiments = set(args.experiments if 'all' not in args.experiments else [
-        'all_physics_terms', 'wfa_only', 'doppler_only', 'black_body_only', 'no_physics'
+        'all_physics_terms', 'wfa_only', 'doppler_only', 'mdi_only', 'black_body_only', 'no_physics'
     ])
     if 'all_physics_terms' in selected_experiments:
-        if len(args.lambda_wfa) > 1 or len(args.lambda_doppler) > 1 or len(args.lambda_temp) > 1:
+        if any(len(v) > 1 for v in (args.lambda_wfa, args.lambda_doppler, args.lambda_temp)):
             raise ValueError(
-                "all_physics_terms currently supports only one value per physics lambda. "
-                "Provide single values for --lambda_wfa, --lambda_doppler and --lambda_temp "
-                "when running all_physics_terms."
+                "all_physics_terms supports only one value per physics lambda. Provide single values "
+                "for --lambda_wfa, --lambda_doppler and --lambda_temp when running it."
             )
 
     common_epoch_plot_kwargs = dict(
@@ -2599,7 +2621,8 @@ def main():
         balanced_cache_ram_fraction=args.balanced_cache_ram_fraction,
     )
 
-    def _build_cfg(folder_name: str, lambda_wfa: float, lambda_doppler: float, lambda_temp: float) -> TrainingConfig:
+    def _build_cfg(folder_name: str, lambda_wfa: float, lambda_doppler: float, lambda_temp: float,
+                   lambda_mdi: float = 0.0) -> TrainingConfig:
         """Configuration of one flavor: the shared command-line settings plus its folder and lambdas."""
         return TrainingConfig(
             data_path=str(data_path),
@@ -2608,6 +2631,8 @@ def main():
             lambda_wfa=lambda_wfa,
             lambda_doppler=lambda_doppler,
             lambda_temp=lambda_temp,
+            lambda_mdi=lambda_mdi,
+            mdi_target_logtau=args.mdi_target_logtau,
             blos_physics_mode=args.blos_physics_mode,
             blos_target_logtau=args.blos_target_logtau,
             vlos_physics_mode=args.vlos_physics_mode,
@@ -2683,6 +2708,22 @@ def main():
             lambda_wfa=0.0,
             lambda_doppler=ld,
             lambda_temp=0.0,
+        )
+
+    mdi_multi = len(args.lambda_mdi) > 1
+    for lm in args.lambda_mdi:
+        key_name, folder_name = _variant_names(
+            base_key="mdi_only",
+            folder_prefix="mdi",
+            lambda_value=lm,
+            is_multi=mdi_multi,
+        )
+        all_experiment_configs[key_name] = _build_cfg(
+            folder_name=folder_name,
+            lambda_wfa=0.0,
+            lambda_doppler=0.0,
+            lambda_temp=0.0,
+            lambda_mdi=lm,
         )
 
     temp_multi = len(args.lambda_temp) > 1

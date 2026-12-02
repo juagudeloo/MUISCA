@@ -66,7 +66,7 @@ from utils.modest_data import ModestData
 from utils.normalizer import MhdNormalizer, StokesNormalizer
 from utils.cache_manage import MuramDataCache, ModestDataCache, BalancedTrainDataCache
 from models.pinn_mscnn_model import PhysicsInformedMSCNN
-from utils.physics_utils import ApproxInversions, TEMP_BB_METHOD
+from utils.physics_utils import ApproxInversions, TEMP_BB_METHOD, VLOS_MDI_METHOD
 
 
 def validate_stokes_channels(channels) -> tuple[str, ...]:
@@ -175,6 +175,8 @@ class TrainingConfig:
     lambda_wfa: float = 0.01      # WFA term weight
     lambda_doppler: float = 0.01  # Doppler term weight
     lambda_temp: float = 0.01     # Temperature term weight
+    lambda_mdi: float = 0.0       # MDI-like v_LOS term weight (off unless set)
+    mdi_target_logtau: float | None = -1.0  # Target log(tau) of the MDI term
     wfa_gate_mode: str = "off"  # 'off', 'threshold', or 'plateau'
     wfa_gate_threshold: float = 0.0  # Activate WFA when epoch train MSE <= threshold
     wfa_gate_patience: int = 5  # Plateau epochs before activating WFA
@@ -514,7 +516,7 @@ class MetricsLogger:
         
         # Write headers
         self.epoch_log.write("epoch,train_loss,val_loss,lr\n")
-        self.batch_log.write("epoch,step,batch,loss,mse_loss,physics_loss,wfa_loss,doppler_loss,temperature_loss\n")
+        self.batch_log.write("epoch,step,batch,loss,mse_loss,physics_loss,wfa_loss,doppler_loss,mdi_loss,temperature_loss\n")
     
     def log_batch(self, epoch: int, step: int, batch: int, loss_dict: dict[str, float]):
         """Append one row of step-averaged losses.
@@ -524,7 +526,7 @@ class MetricsLogger:
             step: Simulation step.
             batch: Batch index (0 when the row is a step average).
             loss_dict: Losses with keys ``total_loss``, ``mse_loss``, ``physics_loss``,
-                ``wfa_loss``, ``doppler_loss`` and ``temperature_loss`` (missing keys write 0).
+                ``wfa_loss``, ``doppler_loss``, ``mdi_loss`` and ``temperature_loss`` (missing keys write 0).
 
         Examples:
             >>> import tempfile, pathlib
@@ -532,7 +534,7 @@ class MetricsLogger:
             >>> log.log_batch(0, 110, 0, {"total_loss": 1.5, "mse_loss": 1.0})
             >>> log.close()
             >>> (log.log_dir / "batch_log.csv").read_text().splitlines()[1]
-            '0,110,0,1.5,1.0,0.0,0.0,0.0,0.0'
+            '0,110,0,1.5,1.0,0.0,0.0,0.0,0.0,0.0'
         """
         self.batch_log.write(
             f"{epoch},{step},{batch},"
@@ -541,6 +543,7 @@ class MetricsLogger:
             f"{loss_dict.get('physics_loss', 0.0)},"
             f"{loss_dict.get('wfa_loss', 0.0)},"
             f"{loss_dict.get('doppler_loss', 0.0)},"
+            f"{loss_dict.get('mdi_loss', 0.0)},"
             f"{loss_dict.get('temperature_loss', 0.0)}\n"
         )
         self.batch_log.flush()
@@ -687,6 +690,8 @@ def build_model(config: TrainingConfig) -> PhysicsInformedMSCNN:
         vlos_target_logtau=config.vlos_target_logtau,
         temp_physics_mode=config.temp_physics_mode,
         temp_target_logtau=config.temp_target_logtau,
+        lambda_mdi=config.lambda_mdi,
+        mdi_target_logtau=config.mdi_target_logtau,
     )
     model.stokes_channels = tuple(config.stokes_channels)
     return model
@@ -992,6 +997,7 @@ def build_cache_config_signature(config: TrainingConfig, step: int | None = None
         'lsf_sha256': file_content_hash(Path(config.data_path) / config.lsf_path),
         **_degradation_signature(config),
         **_temperature_approx_signature(config),
+        'vlos_mdi_method': VLOS_MDI_METHOD,
         **({} if step is None else {'source_fingerprint': source_data_fingerprint(step, config)}),
     }
 
@@ -1079,6 +1085,7 @@ def build_balanced_cache_signature(config: TrainingConfig, train_steps: list[int
         # The balanced cache stores the stacked model input, so its channels and their order.
         "stokes_channels": list(config.stokes_channels),
         **{k: list(v) if isinstance(v, tuple) else v for k, v in _temperature_approx_signature(config).items()},
+        "vlos_mdi_method": VLOS_MDI_METHOD,
         # Regenerated steps keep their file names; their fingerprints invalidate the cache.
         "source_fingerprints": {str(s): source_data_fingerprint(s, config) for s in sorted(train_steps)},
     }
@@ -1325,7 +1332,7 @@ def preload_balanced_steps_from_cache(
 
 def _has_active_physics(config: TrainingConfig) -> bool:
     """Whether any physics term has a positive weight (so the gate has something to hold back)."""
-    return (config.lambda_wfa > 0) or (config.lambda_doppler > 0) or (config.lambda_temp > 0)
+    return any(lam > 0 for lam in (config.lambda_wfa, config.lambda_doppler, config.lambda_temp, config.lambda_mdi))
 
 
 def initialize_wfa_gate_state(config: TrainingConfig) -> dict[str, Any]:
@@ -1585,7 +1592,7 @@ def load_and_prepare_step(
         ignore_missing_files: Return ``None`` instead of raising when files are missing.
 
     Returns:
-        ``(dataset, approx_maps)`` with ``approx_maps`` holding ``"blos"``, ``"vlos"`` and
+        ``(dataset, approx_maps)`` with ``approx_maps`` holding ``"blos"``, ``"vlos"``, ``"vlos_mdi"`` and
         ``"temp"`` ``(nx, ny)`` maps, or ``None`` if files are missing and ignored.
 
     Raises:
@@ -1606,7 +1613,7 @@ def load_and_prepare_step(
         if cache.exists(step, config_hash, logtau_values=new_logtau):
             try:
                 stokes_cached, mhd_cached, approx_cached = cache.load_raw(step=step, verbose=True)
-                required_keys = {"blos", "vlos", "temp"}
+                required_keys = {"blos", "vlos", "vlos_mdi", "temp"}
                 if not isinstance(approx_cached, dict) or not required_keys.issubset(approx_cached.keys()):
                     raise KeyError(f"Cache step {step} missing keys {required_keys}")
 
@@ -1829,6 +1836,7 @@ def load_and_prepare_step(
     
     blos_approx = inv.compute_blos_wfa(wl_range=config.wl_range).value  # (nx, ny)
     vlos_approx = inv.compute_vlos_doppler(wl_range=config.wl_range).value  # (nx, ny)
+    vlos_mdi_approx = inv.compute_vlos_mdi().value  # (nx, ny)
     
     # Compute temperature approximation using blackbody method
     temp_approx = inv.compute_temperature_blackbody(
@@ -1842,6 +1850,7 @@ def load_and_prepare_step(
     approx_data = {
         'blos': blos_approx,
         'vlos': vlos_approx,
+        'vlos_mdi': vlos_mdi_approx,
         'temp': temp_approx,
     }
     
@@ -2114,6 +2123,7 @@ def train_one_step(
         blos_approx=approx_data.get('blos'),
         vlos_approx=approx_data.get('vlos'),
         temp_approx=approx_data.get('temp'),
+        mdi_approx=approx_data.get('vlos_mdi'),
     )
     
     # Initialize accumulators for all loss components
@@ -2123,6 +2133,7 @@ def train_one_step(
         'physics_loss': 0.0,
         'wfa_loss': 0.0,
         'doppler_loss': 0.0,
+        'mdi_loss': 0.0,
         'temperature_loss': 0.0,
     }
     
@@ -2157,6 +2168,7 @@ def train_one_step(
         step_metrics['physics_loss'] += loss_dict['physics'].item()
         step_metrics['wfa_loss'] += float(loss_dict.get('wfa', 0.0))
         step_metrics['doppler_loss'] += float(loss_dict.get('doppler', 0.0))
+        step_metrics['mdi_loss'] += float(loss_dict.get('mdi', 0.0))
         step_metrics['temperature_loss'] += float(loss_dict.get('temperature', 0.0))
         
         # Gradient clipping
@@ -2175,7 +2187,7 @@ def train_one_step(
     # Mark physics fields as NaN when the physics gate is closed so the CSV reflects
     # that no physics constraint was active (rather than a misleading 0.0).
     if not enable_physics:
-        for key in ('physics_loss', 'wfa_loss', 'doppler_loss', 'temperature_loss'):
+        for key in ('physics_loss', 'wfa_loss', 'doppler_loss', 'mdi_loss', 'temperature_loss'):
             step_metrics[key] = float('nan')
 
     # Log metrics
@@ -2248,6 +2260,7 @@ def validate(
                     blos_approx=approx_data.get('blos'),
                     vlos_approx=approx_data.get('vlos'),
                     temp_approx=approx_data.get('temp'),
+                    mdi_approx=approx_data.get('vlos_mdi'),
                 )
                 
                 for stokes_batch, mhd_batch, spatial_idx_batch in dataloader:
@@ -2443,6 +2456,7 @@ def train_epoch(
         'physics_loss': 0.0,
         'wfa_loss': 0.0,
         'doppler_loss': 0.0,
+        'mdi_loss': 0.0,
         'temperature_loss': 0.0,
         'n_steps': 0,
         'n_pixels_used': 0,
@@ -2519,6 +2533,7 @@ def train_epoch(
             epoch_metrics['physics_loss'] += step_metrics['physics_loss']
             epoch_metrics['wfa_loss'] += step_metrics['wfa_loss']
             epoch_metrics['doppler_loss'] += step_metrics['doppler_loss']
+            epoch_metrics['mdi_loss'] += step_metrics['mdi_loss']
             epoch_metrics['temperature_loss'] += step_metrics['temperature_loss']
             epoch_metrics['n_steps'] += 1
             epoch_metrics['n_pixels_used'] += int(len(dataset))
@@ -3517,6 +3532,7 @@ def train_pinn_model(config: TrainingConfig):
     print(f"Learning rate: {config.learning_rate}")
     print(f"Lambda WFA: {config.lambda_wfa}")
     print(f"Lambda Doppler: {config.lambda_doppler}")
+    print(f"Lambda MDI: {config.lambda_mdi}")
     print(f"Lambda Temperature: {config.lambda_temp}")
     print(f"Apply Bz bin balance: {config.apply_bz_bin_balance}")
     if config.apply_bz_bin_balance:
@@ -3790,6 +3806,7 @@ def train_pinn_model(config: TrainingConfig):
         print(f"    └─ Physics Loss:     {epoch_metrics['physics_loss']:.6f}")
         print(f"        ├─ WFA Loss:         {epoch_metrics['wfa_loss']:.6f}")
         print(f"        ├─ Doppler Loss:     {epoch_metrics['doppler_loss']:.6f}")
+        print(f"        ├─ MDI Loss:         {epoch_metrics['mdi_loss']:.6f}")
         print(f"        └─ Temperature Loss: {epoch_metrics['temperature_loss']:.6f}")
         print(
             f"  Physics gate state (next epoch): enabled={bool(wfa_gate_state.get('enabled', True))}, "

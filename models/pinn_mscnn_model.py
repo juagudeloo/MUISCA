@@ -3,11 +3,11 @@
 Each physics term takes the network's prediction at one node (``single_height``) or
 averaged over linear tau (``tau_averaged``), in physical units, and compares it with an
 approximation computed once per step from the Stokes profiles of the same pixel
-(:class:`utils.physics_utils.ApproxInversions`): the WFA for B_LOS (G), the Doppler shift
+(:class:`utils.physics_utils.ApproxInversions`): the WFA for B_LOS (G), the Doppler shift and the MDI-like phase
 for v_LOS (km/s) and the black-body temperature (K). Each comparison is an RRMSE,
 dimensionless, so the terms can be weighted against the MSE with plain numbers.
 
-The total loss is ``MSE + lambda_wfa L_WFA + lambda_doppler L_Doppler + lambda_temp L_BB``.
+The total loss is ``MSE + lambda_wfa L_WFA + lambda_doppler L_Doppler + lambda_mdi L_MDI + lambda_temp L_BB``.
 
 Examples:
     Typical use inside the training loop::
@@ -67,6 +67,8 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
         vlos_target_logtau: Optional[float] = None,
         temp_physics_mode: Literal['tau_averaged', 'single_height'] = 'single_height',
         temp_target_logtau: Optional[float] = 0.0,
+        lambda_mdi: float = 0.0,
+        mdi_target_logtau: Optional[float] = -1.0,
         **kwargs: Any,
     ) -> None:
         """Build the network and store the physics settings.
@@ -84,6 +86,9 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
             temp_physics_mode: Same choice for the black-body term.
             temp_target_logtau: Node for the black-body comparison; ``None`` uses
                 log tau = 0.
+            lambda_mdi: Weight of the MDI-like v_LOS term (0 disables it).
+            mdi_target_logtau: Node for the MDI comparison (single height, default
+                log tau = -1.0); ``None`` uses the middle node.
             **kwargs: Passed to :class:`MSCNNInversionModel` (``scales``, ``input_length``...).
 
         Raises:
@@ -109,6 +114,8 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
         self.vlos_target_logtau = vlos_target_logtau
         self.temp_physics_mode = temp_physics_mode
         self.temp_target_logtau = temp_target_logtau
+        self.lambda_mdi = float(lambda_mdi)
+        self.mdi_target_logtau = mdi_target_logtau
         
         # Tail-loss parameters (loaded from normalizer)
         self.B0_weight_start = None  # P90 of |Bz|
@@ -120,6 +127,7 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
         self.logtau_values = None
         self.blos_approx = None
         self.vlos_approx = None
+        self.mdi_approx = None
         self.temp_approx = None
         self._tau_linear = None
         self._dtau = None
@@ -127,6 +135,7 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
         self._blos_target_logtau_idx = None
         self._vlos_target_logtau_idx = None
         self._temp_target_logtau_idx = None
+        self._mdi_target_logtau_idx = None
 
     def set_physics_context(
         self,
@@ -141,6 +150,8 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
         vlos_target_logtau: Optional[float] = None,
         temp_physics_mode: Optional[Literal['tau_averaged', 'single_height']] = None,
         temp_target_logtau: Optional[float] = None,
+        mdi_approx: Optional[np.ndarray] = None,
+        mdi_target_logtau: Optional[float] = None,
     ):
         """Give the model what the physics terms need for the current step.
 
@@ -161,6 +172,8 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
             vlos_target_logtau: Override of the v_LOS node.
             temp_physics_mode: Override of the temperature mode.
             temp_target_logtau: Override of the temperature node.
+            mdi_approx: MDI-like v_LOS map ``(nx, ny)`` in km/s.
+            mdi_target_logtau: Override of the MDI node.
 
         Raises:
             ValueError: For an unknown physics mode.
@@ -207,6 +220,8 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
             self.vlos_target_logtau = vlos_target_logtau
         if temp_target_logtau is not None:
             self.temp_target_logtau = temp_target_logtau
+        if mdi_target_logtau is not None:
+            self.mdi_target_logtau = mdi_target_logtau
         
         # Pre-compute tau integration quantities
         self._tau_linear = 10 ** logtau_values
@@ -239,6 +254,12 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
                 self._temp_target_logtau_idx = int(np.argmin(np.abs(logtau_values - self.temp_target_logtau)))
                 self.temp_target_logtau = logtau_values[self._temp_target_logtau_idx]
         
+        if self.mdi_target_logtau is None:
+            self._mdi_target_logtau_idx = len(logtau_values) // 2
+        else:
+            self._mdi_target_logtau_idx = int(np.argmin(np.abs(logtau_values - self.mdi_target_logtau)))
+        self.mdi_target_logtau = logtau_values[self._mdi_target_logtau_idx]
+
         # Tail-loss parameters from the normalizer
         B0_weight_start = getattr(mhd_normalizer, 'B0_weight_start', None)
         B1_weight_saturation = getattr(mhd_normalizer, 'B1_weight_saturation', None)
@@ -257,6 +278,8 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
             self.vlos_approx = torch.tensor(vlos_approx, dtype=torch.float32, device=device)
         if temp_approx is not None:
             self.temp_approx = torch.tensor(temp_approx, dtype=torch.float32, device=device)
+        if mdi_approx is not None:
+            self.mdi_approx = torch.tensor(mdi_approx, dtype=torch.float32, device=device)
 
     def _get_device(self) -> torch.device:
         """Device of the model's parameters (CPU if it has none)."""
@@ -523,6 +546,24 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
         # RRMSE loss in physical units (only valid pixels)
         return self._compute_rrmse(pred_vlos[valid_mask], approx_vlos[valid_mask])
 
+    def _compute_mdi_loss(
+        self,
+        denorm_pred: Dict[str, torch.Tensor],
+        spatial_indices: torch.Tensor,
+    ) -> torch.Tensor:
+        """RRMSE between the predicted v_LOS at ``mdi_target_logtau`` and the MDI map at each sample's pixel.
+
+        NaN approximations are skipped; returns 0 if every one in the batch is NaN.
+        """
+        if self.mdi_approx is None:
+            raise RuntimeError("MDI approximation not set. Call set_physics_context() first.")
+        pred_vlos = self._extract_at_logtau(denorm_pred['Vz'], self._mdi_target_logtau_idx)
+        approx = self.mdi_approx[spatial_indices[:, 0].long(), spatial_indices[:, 1].long()]
+        valid = ~torch.isnan(approx)
+        if valid.sum() == 0:
+            return torch.tensor(0.0, device=self._get_device())
+        return self._compute_rrmse(pred_vlos[valid], approx[valid])
+
     def _compute_temperature_loss(
         self,
         denorm_pred: Dict[str, torch.Tensor],
@@ -559,7 +600,7 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
 
         Returns:
             ``(total, components)``: the weighted sum as a tensor, and a dict with each
-            enabled term's RRMSE (``"wfa"``, ``"doppler"``, ``"temperature"``), the modes and
+            enabled term's RRMSE (``"wfa"``, ``"doppler"``, ``"mdi"``, ``"temperature"``), the modes and
             the target nodes. Both are empty or zero when the gate is closed or every lambda
             is 0.
 
@@ -587,6 +628,7 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
         # it opens and stay comparable.
         if not enable_physics or (
             self.lambda_wfa == 0 and self.lambda_doppler == 0 and self.lambda_temp == 0
+            and self.lambda_mdi == 0
         ):
             device = self._get_device()
             return torch.tensor(0.0, device=device), {}
@@ -624,6 +666,13 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
             loss_components['doppler'] = doppler_loss.item()
             total_loss = total_loss + self.lambda_doppler * doppler_loss
         
+        # MDI-like V_LOS loss (if enabled)
+        if self.lambda_mdi > 0:
+            mdi_loss = self._compute_mdi_loss(denorm_pred, spatial_indices)
+            loss_components['mdi'] = mdi_loss.item()
+            loss_components['mdi_target_logtau'] = self.mdi_target_logtau
+            total_loss = total_loss + self.lambda_mdi * mdi_loss
+
         # Temperature loss (if enabled)
         if self.lambda_temp > 0:
             temp_loss = self._compute_temperature_loss(denorm_pred, spatial_indices)
@@ -671,6 +720,7 @@ class PhysicsInformedMSCNN(MSCNNInversionModel):
         use_physics = spatial_indices is not None and any([
             enable_physics and self.lambda_wfa > 0,
             enable_physics and self.lambda_doppler > 0,
+            enable_physics and self.lambda_mdi > 0,
             enable_physics and self.lambda_temp > 0
         ])
         

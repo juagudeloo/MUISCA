@@ -47,6 +47,7 @@ C1_FILTERS=16
 # Use one value to keep current behavior, or many values to run subexperiments for *_only branches.
 LAMBDA_WFA_VALUES=(10)
 LAMBDA_DOPPLER_VALUES=(5e-1)
+LAMBDA_MDI_VALUES=(5e-1)
 LAMBDA_TEMP_VALUES=(2)
 
 # Logtau values to map. Leave empty to use the training grid (45 levels, -3.0 to 1.4).
@@ -58,6 +59,8 @@ BLOS_TARGET_LOGTAU=-0.8          # Must match one of LOGTAU_VALUES for exact sin
 
 VLOS_MODE='single_height'       # 'tau_averaged' or 'single_height'
 VLOS_TARGET_LOGTAU=-1.0         # Only used if VLOS_MODE='single_height'
+
+MDI_TARGET_LOGTAU=-1.0          # Node of the MDI-like v_LOS term
 
 TEMP_MODE='single_height'       # 'tau_averaged' or 'single_height'
 TEMP_TARGET_LOGTAU=-0.2         # Only used if TEMP_MODE='single_height' (-0.2: lowest RRMSE of T_BB vs MURaM T on steps 110 and 120)
@@ -88,7 +91,7 @@ MODEST_CACHE_DIR="/scratchsan/observatorio/juagudeloo/MUISCA/.modest_cache"
 MODEST_CROP_BOUNDS=(0 100 400 600)   # default plage crop from scripts/analysis/modest_analysis.py
 
 # Experiments to run
-# Options: all, all_physics_terms, wfa_only, doppler_only, black_body_only, no_physics
+# Options: all, all_physics_terms, wfa_only, doppler_only, mdi_only, black_body_only, no_physics
 # Order matters for how soon you learn something: variations run sequentially, ~14 h each at
 # 1000 epochs. wfa_only goes first because it is the one under question -- its WFA gate opens
 # around epoch 40, so the physics term's effect on the MSE is visible within the first hour
@@ -151,6 +154,8 @@ python3 "${MUISCA_ROOT}/scripts/experiments/ablation_study.py" \
     $( [[ "${CLEAR_BALANCED_CACHE}" == "1" ]] && echo "--clear-balanced-cache" ) \
     --lambda_wfa "${LAMBDA_WFA_VALUES[@]}" \
     --lambda_doppler "${LAMBDA_DOPPLER_VALUES[@]}" \
+    --lambda_mdi "${LAMBDA_MDI_VALUES[@]}" \
+    --mdi_target_logtau "${MDI_TARGET_LOGTAU}" \
     --lambda_temp "${LAMBDA_TEMP_VALUES[@]}" \
     --training-hist-bins "${TRAINING_HIST_BINS}" \
     --training-hist-max-samples "${TRAINING_HIST_MAX_SAMPLES}" \
