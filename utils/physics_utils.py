@@ -727,7 +727,7 @@ from physics_utils import ApproxInversions
 inversions = ApproxInversions(
     stokes=stokes.data,  # dict with 'I', 'V', etc.
     wavelength=stokes.wl,
-    central_wavelength=6301.5*u.Angstrom,
+    central_wavelength=6301.5012*u.Angstrom,
     lande_factor=1.67
 )
 

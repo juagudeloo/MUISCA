@@ -169,7 +169,7 @@ class TrainingConfig:
     n_linear_layers: int = 4
     
     # Physics parameters
-    central_wavelength: float = 6301.5  # Angstroms
+    central_wavelength: float = 6301.5012  # Fe I 6301.5 rest wavelength (A), as in NICOLE's LINES
     lande_factor: float = 1.67
     wl_range: tuple[int, int] = (15, 60)
     lambda_wfa: float = 0.01      # WFA term weight
