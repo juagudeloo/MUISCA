@@ -201,7 +201,6 @@ setting that changes their content, so a stale cache is rebuilt instead of serve
   - `TrainingConfig`: Configuration dataclass with all hyperparameters
   - `train_epoch()`: Epoch-level training over multiple MURaM steps
   - `train_one_step()`: Single simulation step training
-  - `validate()`: Validation on held-out steps
   - `MetricsLogger`: CSV logging for loss components
 - Supports:
   - Interleaved training across simulation steps
@@ -508,8 +507,8 @@ temp_physics_mode = 'single_height'     # Target log(τ) = 0.0 (photosphere)
 ### Data Configuration
 
 ```python
-# MURaM simulation (synthesized steps: 110-140 train, 150 validation, 198 test)
-min_step, max_step, step_size = 110, 140, 10
+# MURaM simulation (synthesized steps: 110-150 train, 198 test; no validation step)
+min_step, max_step, step_size = 110, 150, 10
 nx, ny = 480, 480              # Spatial dimensions
 nz = 256                       # Vertical layers
 z_max = 250                    # Limit vertical extent
@@ -571,7 +570,6 @@ python ablation_study.py --lambda_wfa 0.0 --lambda_doppler 0.0 --lambda_temp 0.0
 output/experiments/<experiment_name>/
 ├── all_physics_terms/
 │   ├── checkpoints/
-│   │   ├── best_model.pth
 │   │   └── checkpoint_epoch_030.pth
 │   ├── logs/
 │   │   ├── epoch_log.csv         # Epoch-level metrics
@@ -589,7 +587,6 @@ output/experiments/<experiment_name>/
 ### Metrics
 
 - **Training loss**: MSE + physics components
-- **Validation loss**: Total loss on held-out steps
 - **Test metrics**: correlation, RMSE and τ-averaged RRMSE for B_LOS, V_LOS and T
 
 The analysis scripts write two CSVs per model into `images/analysis/.../<variation>/`:

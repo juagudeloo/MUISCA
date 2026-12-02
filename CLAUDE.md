@@ -18,7 +18,7 @@ Key dependencies: `torch`, `astropy`, `scipy`, `h5py`, `matplotlib`, `tqdm`.
 
 **Compute normalization stats (required before first training run):**
 ```bash
-python scripts/compute_normalization_stats.py --steps 110 120 130 140   # training steps only
+python scripts/compute_normalization_stats.py --steps 110 120 130 140 150   # training steps only
 ```
 
 **Run ablation study (main training entry point):**
@@ -113,7 +113,7 @@ Physics approximations live in `utils/physics_utils.py` (`ApproxInversions`):
 
 ### Training Pipeline
 
-`scripts/base_training.py` defines `TrainingConfig` (dataclass with all hyperparameters and data paths) and the training loop functions `train_epoch()`, `train_one_step()`, `validate()`, and `MetricsLogger` (CSV logging). Each epoch visits the training steps in a random order and makes one full pass over each step's pixels before moving to the next (batches of different steps are not mixed). The validation loss includes the physics terms from epoch 1; the saved model is the last epoch (`final_model.pth`).
+`scripts/base_training.py` defines `TrainingConfig` (dataclass with all hyperparameters and data paths) and the training loop functions `train_epoch()`, `train_one_step()` and `MetricsLogger` (CSV logging). Each epoch visits the training steps in a random order and makes one full pass over each step's pixels before moving to the next (batches of different steps are not mixed). There is no validation step (training uses 110–150, testing 198 and MODEST); the saved model is the last epoch (`final_model.pth`).
 
 `scripts/experiments/ablation_study.py` runs 6 configurations: all physics terms, WFA only, Doppler only, MDI only, Temperature only, and no physics (baseline).
 
@@ -127,7 +127,7 @@ Physics approximations live in `utils/physics_utils.py` (`ApproxInversions`):
 
 ### Key Data Paths (hardcoded in TrainingConfig)
 
-- MURaM simulation: `data/muram-simulation/` (`stokes_<step>_nicole_tau500.npy`, `atmos_<step>_tau500.npz`; steps 110–140 train, 150 validation, 198 test)
+- MURaM simulation: `data/muram-simulation/` (`stokes_<step>_nicole_tau500.npy`, `atmos_<step>_tau500.npz`; steps 110–150 train, 198 test, no validation step)
 - MODEST/Hinode: `data/hinode-MODEST/`
 - Normalization stats: `data/normalization_stats/mhd_normalization.json`, `stokes_normalization.json`
 - Caches: `.muram_cache/`, `.modest_cache/`, `.muram_balanced_cache/` (Bz-balanced fine-tuning)

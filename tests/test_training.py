@@ -1,8 +1,7 @@
 """Tests for the training machinery (scripts/base_training.py, scripts/experiments/ablation_study.py).
 
 Synthetic, CPU-only tests of the configuration defaults, the physics gate, the training
-pass and the metric helpers, plus strict xfails for behaviour not implemented yet: the fixed
-train/validation split and the MURaM test metrics.
+pass and the metric helpers, plus strict xfails for behaviour not implemented yet: the MURaM test metrics.
 """
 import contextlib
 import io
@@ -219,23 +218,7 @@ def test_training_histograms_use_the_exact_inverse_of_the_normalization(tmp_path
         np.testing.assert_allclose(back, atm[p].reshape(-1, 3), rtol=1e-4, atol=1e-2)
 
 
-# --- Train/validation split, model construction, MDI and test metrics -------------------
-
-@pytest.mark.xfail(strict=True, reason="Not implemented: fixed validation steps (e.g. 150, with training on 110-140). "
-                   "Validation is a random 10 % of the training steps.")
-def test_validation_step_is_fixed_and_excluded_from_training(tmp_path):
-    """``resolve_step_split`` honours explicit validation steps and keeps them out of training.
-
-    With steps 110 to 150 every 10, test steps 198 to 200 and ``val_steps=[150]``, the
-    split must be train 110, 120, 130, 140 and validation 150, whatever the seed.
-    """
-    from scripts.base_training import resolve_step_split
-    cfg = _cfg(tmp_path, val_steps=[150])
-    for seed in (0, 42):
-        train, val = resolve_step_split(list(range(110, 151, 10)), test_steps=[198, 199, 200],
-                                        val_steps=cfg.val_steps, seed=seed)
-        assert (train, val) == ([110, 120, 130, 140], [150])
-
+# --- Model construction, MDI and test metrics --------------------------------------------
 
 def test_model_is_built_from_the_configuration(tmp_path):
     """``build_model(config)`` uses the configured architecture and one input channel per Stokes channel.

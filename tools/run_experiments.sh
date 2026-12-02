@@ -34,9 +34,9 @@ cd "${MUISCA_ROOT}" || exit 1
 
 # Data range
 MIN_STEP=110
-MAX_STEP=130
+MAX_STEP=150
 STEP_SIZE=10
-EXPERIMENT_ROOT="experiment_${MIN_STEP}_to_${MAX_STEP}-step_size_${STEP_SIZE}-normal"
+EXPERIMENT_ROOT="experiment_${MIN_STEP}_to_${MAX_STEP}-psf_iquv"   # trains on every step; test: 198 and MODEST
 
 # Training hyperparameters
 LEARNING_RATE=1e-3

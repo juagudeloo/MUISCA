@@ -34,9 +34,9 @@ cd "${MUISCA_ROOT}" || exit 1
 
 # Explicit step list -- overrides MIN_STEP/MAX_STEP scanning below. Leave
 # empty (STEPS=()) to scan MIN_STEP..MAX_STEP instead.
-# Training steps only: fitting the statistics on the validation (150) or test (198) steps
-# would leak them into the preprocessing the model learns in.
-STEPS=(110 120 130 140)
+# Training steps only: fitting the statistics on the test step (198) would leak it into the
+# preprocessing the model learns in.
+STEPS=(110 120 130 140 150)
 MIN_STEP=60
 MAX_STEP=200
 SAVE_INTERVAL=20

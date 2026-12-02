@@ -59,7 +59,7 @@ from scripts.experiments.ablation_study import compute_tau_averaged_metrics
 
 
 def discover_checkpoint_path(experiment_name: str, variation: str, base_exp_dir: Path) -> Path:
-    """Checkpoint of a trained flavor: ``final_model.pth``, else ``checkpoints/best_model.pth``.
+    """Checkpoint of a trained flavor: its ``final_model.pth``.
 
     Args:
         experiment_name: Experiment folder name.
@@ -70,22 +70,15 @@ def discover_checkpoint_path(experiment_name: str, variation: str, base_exp_dir:
         Path of the checkpoint.
 
     Raises:
-        FileNotFoundError: If neither file exists.
+        FileNotFoundError: If the file does not exist.
 
     Examples:
         >>> discover_checkpoint_path("exp", "wfa_only", Path("output/experiments"))  # doctest: +SKIP
     """
-    candidates = [
-        base_exp_dir / experiment_name / variation / "final_model.pth",
-        base_exp_dir / experiment_name / variation / "checkpoints" / "best_model.pth",
-    ]
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
-    raise FileNotFoundError(
-        f"No checkpoint found for experiment='{experiment_name}', variation='{variation}'. "
-        f"Checked: {candidates}"
-    )
+    path = base_exp_dir / experiment_name / variation / "final_model.pth"
+    if not path.exists():
+        raise FileNotFoundError(f"No checkpoint for experiment='{experiment_name}', variation='{variation}': {path}")
+    return path
 
 
 # Keys present in experiment_config.json that describe what a run DID rather than how it was
@@ -477,12 +470,10 @@ def run_fine_tune_single_variation(
             "Synthesize them first, or pass --steps with ones that exist."
         )
 
-    n_val = max(1, len(all_steps) // 10)
-    val_steps = sorted(all_steps)[-n_val:]
-    train_steps = [s for s in all_steps if s not in val_steps]
+    train_steps = [s for s in all_steps if s not in range(198, 201)]
 
     print(f"Steps: {all_steps}")
-    print(f"Train steps: {len(train_steps)}, Validation steps: {len(val_steps)}")
+    print(f"Train steps: {train_steps}")
     print(f"Fine-tuning for {config.n_epochs} epochs with MANDATORY Bz balancing")
     
     # Setup data cache
@@ -525,14 +516,13 @@ def run_fine_tune_single_variation(
     print("Fine-Tuning Training Loop".center(100))
     print(f"{'='*100}\n")
     
-    # Test metrics tracking
-    test_steps = sorted(all_steps)[-max(1, n_val//2):]
+    # Test metrics tracking on the held-out MURaM test step, as in the ablation
+    test_steps = [s for s in range(198, 201) if source_step_exists(s, config)]
     test_metrics_epochs = []
     test_correlation_history = {'blos': [], 'vlos': [], 'temp': []}
     test_rrmse_history = {'blos': [], 'vlos': [], 'temp': []}
     
     # Loss history
-    val_loss_history = []
     train_loss_history = []
     
     start_time = time.time()
@@ -563,7 +553,6 @@ def run_fine_tune_single_variation(
         # Record metrics
         train_loss = epoch_metrics.get('total_loss', 0)
         train_loss_history.append(train_loss)
-        val_loss_history.append(train_loss)  # Simplified; use same as train
         
         print(f"  Train Loss: {train_loss:.6f}")
         
@@ -672,7 +661,7 @@ def run_fine_tune_single_variation(
                 TensorSpec(np.dtype(np.float32), (-1, config.in_channels, N_WL_OBSERVED), "stokes")
             ]),
             outputs=Schema([
-                TensorSpec(np.dtype(np.float32), (-1, 3 * n_logtau), "mhd_stratification")
+                TensorSpec(np.dtype(np.float32), (-1, 3 * config.get_n_logtau()), "mhd_stratification")
             ]),
         ),
         serialization_format="pickle",

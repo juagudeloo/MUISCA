@@ -18,7 +18,7 @@ cd "${MUISCA_ROOT}" || exit 1
 # multi-model comparison figures (jointplots 2x2, images 2x(1+N)) under a "combined/"
 # subdirectory, in addition to the usual per-model plots.
 MODEL_TYPES="no_physics wfa_only doppler_only mdi_only black_body_only"
-EXPERIMENT_ROOT="experiment_110_to_130-step_size_10-normal"
+EXPERIMENT_ROOT="experiment_110_to_150-psf_iquv"
 
 # Runtime control
 RUN_TARGET="both"                       # both | muram | modest

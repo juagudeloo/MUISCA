@@ -2,7 +2,7 @@
 
 Covers the paper-table logic (stars, paired bootstrap of the chi^2 medians), the tau_500
 integration used to build the training atmospheres, and the fine-tuning configuration
-guard, plus a strict-xfail target for the five-model tables on the new validation step.
+guard, plus a strict-xfail target for the five-model tables on the test step.
 """
 import json
 import sys
@@ -54,11 +54,11 @@ def test_chi2_bootstrap_is_paired_and_reproducible():
 
 
 @pytest.mark.xfail(strict=True, reason="Not implemented: five flavors including MDI, "
-                   "and step 150 as the held-out step for the approximation table.")
-def test_paper_tables_cover_five_models_on_the_new_validation_step():
-    """The tables list baseline, WFA, Doppler, MDI and Black Body, and the approximation table uses step 150."""
+                   "and the test step 198 for the approximation table.")
+def test_paper_tables_cover_five_models_on_the_test_step():
+    """The tables list baseline, WFA, Doppler, MDI and Black Body, and the approximation table uses step 198."""
     assert tables.MODELS == ["no_physics", "wfa_only", "doppler_only", "mdi_only", "black_body_only"]
-    assert tables.APPROX_STEP == 150
+    assert tables.APPROX_STEP == 198
 
 
 # --- tau_500 scale of the training atmospheres -------------------------------------------

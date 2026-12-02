@@ -7,9 +7,7 @@ one model per value (``wfa-lambda-10``, ...). Every flavor is reseeded with the 
 the same batch order.
 
 The steps ``--min_step`` to ``--max_step`` (inclusive, every ``--step_size``) minus the
-test steps (198 to 200) are split at random, with ``--seed``, into training steps and
-10 % validation steps (at least one). For the steps 110, 120 and 130 of the paper runs
-that put 130 in validation.
+test steps (198 to 200) are the training steps; there is no validation step.
 
 Each flavor writes ``experiment_config.json``, ``final_model.pth`` (the last epoch, not
 the best validation epoch), CSV logs and MLflow runs under
@@ -55,7 +53,7 @@ from utils.hinode_wavelengths import N_WL_OBSERVED
 from utils.mlflow_utils import default_tracking_uri, finite_metrics, flatten_params
 from scripts.base_training import (
     TrainingConfig, set_global_seed, build_model,
-    load_and_prepare_step, validate, train_epoch, MetricsLogger,
+    load_and_prepare_step, train_epoch, MetricsLogger,
     initialize_wfa_gate_state, update_wfa_gate_state,
     compute_global_bz_balancing_indices, check_normalization_matches_run,
     build_or_refresh_balanced_cache, choose_balanced_cache_runtime_mode,
@@ -541,6 +539,22 @@ class ExperimentTracker:
             self.results.update(stored)
             print(f"Loaded {len(stored)} existing variation(s) from {results_path.name}: "
                   f"{', '.join(stored)}")
+    @staticmethod
+    def final_loss(metrics: dict) -> float:
+        """Final training loss of a run (dimensionless, MSE plus the physics terms).
+
+        Args:
+            metrics: The run's results (``train_loss_history``).
+
+        Returns:
+            The last epoch's training loss.
+
+        Examples:
+            >>> ExperimentTracker.final_loss({"train_loss_history": [0.5, 0.2]})
+            0.2
+        """
+        return float(metrics["train_loss_history"][-1])
+
     def add_experiment(self, name: str, metrics: dict):
         """Add or replace one flavor's results.
 
@@ -550,7 +564,7 @@ class ExperimentTracker:
 
         Examples:
             >>> import tempfile, pathlib
-            >>> t = ExperimentTracker(pathlib.Path(tempfile.mkdtemp())); t.add_experiment("no_physics", {"final_val_loss": 0.1})
+            >>> t = ExperimentTracker(pathlib.Path(tempfile.mkdtemp())); t.add_experiment("no_physics", {"final_train_loss": 0.1})
             >>> list(t.results)
             ['no_physics']
         """
@@ -583,7 +597,7 @@ class ExperimentTracker:
         print(f"Results saved to {results_path}")
     
     def print_summary_table(self):
-        """Print each flavor's final validation loss, training time and test metrics.
+        """Print each flavor's final training loss, training time and test metrics.
 
         Examples:
             >>> tracker.print_summary_table()  # doctest: +SKIP
@@ -597,13 +611,13 @@ class ExperimentTracker:
         print("=" * 140)
         
         # Header
-        header = f"{'Experiment':<25} {'Val Loss':<12} {'Time (min)':<12} {'B_LOS RRMSE':<15} {'V_LOS RRMSE':<15} {'Temp RRMSE':<15} {'Best?':<8}"
+        header = f"{'Experiment':<25} {'Final loss':<12} {'Time (min)':<12} {'B_LOS RRMSE':<15} {'V_LOS RRMSE':<15} {'Temp RRMSE':<15} {'Best?':<8}"
         print(header)
         print("-" * 140)
         
         # Find best model
         best_exp = min(self.results.keys(), 
-                      key=lambda x: self.results[x]['final_val_loss'])
+                      key=lambda x: self.final_loss(self.results[x]))
         
         # Print rows
         for exp_name in self.results.keys():
@@ -611,7 +625,7 @@ class ExperimentTracker:
             is_best = "★ YES" if exp_name == best_exp else ""
             
             row = (f"{exp_name:<25} "
-                  f"{metrics['final_val_loss']:<12.6f} "
+                  f"{self.final_loss(metrics):<12.6f} "
                   f"{metrics['training_time_minutes']:<12.1f} "
                   f"{metrics['test_metrics']['blos_rrmse_tau_avg']:<15.6f} "
                   f"{metrics['test_metrics']['vlos_rrmse_tau_avg']:<15.6f} "
@@ -627,13 +641,13 @@ class ExperimentTracker:
         
         baseline_name = 'no_physics'
         if baseline_name in self.results and best_exp != baseline_name:
-            baseline_loss = self.results[baseline_name]['final_val_loss']
-            best_loss = self.results[best_exp]['final_val_loss']
+            baseline_loss = self.final_loss(self.results[baseline_name])
+            best_loss = self.final_loss(self.results[best_exp])
             improvement = (baseline_loss - best_loss) / baseline_loss * 100
             
             print(f"✓ Best configuration: {best_exp}")
             print(f"✓ Improvement over no physics: {improvement:.2f}%")
-            print(f"✓ Validation loss: {best_loss:.6f} vs {baseline_loss:.6f} (baseline)")
+            print(f"✓ Final loss: {best_loss:.6f} vs {baseline_loss:.6f} (baseline)")
         elif best_exp == baseline_name:
             print("⚠ Physics regularization did NOT improve performance")
             print("  Recommendation: Check lambda values or physics approximation quality")
@@ -704,12 +718,13 @@ class ExperimentTracker:
             ax3.set_yscale('log')
             ax3.set_xlim(min(epochs), max(epochs))
             
-            # Validation loss
+            # Training loss
             ax4 = axes[1, 1]
-            ax4.plot(epochs, _series_for_log_plot(results['val_loss_history']), 'orange', marker='o', label='Validation Loss', linewidth=2)
+            ax4.plot(epochs, _series_for_log_plot(results['train_loss_history']), 'orange', marker='o',
+                     label='Training loss', linewidth=2)
             ax4.set_xlabel('Epoch')
             ax4.set_ylabel('Loss')
-            ax4.set_title('Validation Loss')
+            ax4.set_title('Loss per epoch')
             ax4.legend()
             ax4.grid(True, alpha=0.3)
             ax4.set_yscale('log')
@@ -958,17 +973,17 @@ class ExperimentTracker:
         # Extract data
         experiments = list(self.results.keys())
         
-        # 1. Validation Loss Comparison
+        # 1. Final training loss
         ax1 = plt.subplot(4, 3, 1)
-        val_losses = [self.results[exp]['final_val_loss'] for exp in experiments]
-        bars1 = ax1.bar(range(len(experiments)), val_losses, color='steelblue', alpha=0.7)
+        final_losses = [self.final_loss(self.results[exp]) for exp in experiments]
+        bars1 = ax1.bar(range(len(experiments)), final_losses, color='steelblue', alpha=0.7)
         ax1.set_xticks(range(len(experiments)))
         ax1.set_xticklabels(experiments, rotation=45, ha='right')
-        ax1.set_ylabel('Validation Loss')
-        ax1.set_title('Final Validation Loss')
+        ax1.set_ylabel('Loss')
+        ax1.set_title('Final Training Loss')
         ax1.grid(True, alpha=0.3)
         
-        for i, (bar, val) in enumerate(zip(bars1, val_losses)):
+        for i, (bar, val) in enumerate(zip(bars1, final_losses)):
             ax1.text(bar.get_x() + bar.get_width()/2, bar.get_height(), 
                     f'{val:.4f}', ha='center', va='bottom', fontsize=9)
         
@@ -1037,15 +1052,15 @@ class ExperimentTracker:
             ax5.text(bar.get_x() + bar.get_width()/2, bar.get_height(), 
                     f'{val:.4f}', ha='center', va='bottom', fontsize=9)
         
-        # 6. Convergence curves (validation loss)
+        # 6. Convergence curves (training loss)
         ax6 = plt.subplot(4, 3, 6)
         for exp in experiments:
-            val_history = self.results[exp]['val_loss_history']
+            val_history = self.results[exp]['train_loss_history']
             epochs = range(1, len(val_history) + 1)
             ax6.plot(epochs, _series_for_log_plot(val_history), marker='o', label=exp, linewidth=2)
         ax6.set_xlabel('Epoch')
-        ax6.set_ylabel('Validation Loss')
-        ax6.set_title('Validation Loss Convergence')
+        ax6.set_ylabel('Loss')
+        ax6.set_title('Training Loss Convergence')
         ax6.legend()
         ax6.grid(True, alpha=0.3)
         ax6.set_yscale('log')
@@ -1054,7 +1069,7 @@ class ExperimentTracker:
         ax7 = plt.subplot(4, 3, 7)
         baseline_name = 'no_physics'
         if baseline_name in self.results:
-            baseline_val = self.results[baseline_name]['final_val_loss']
+            baseline_val = self.final_loss(self.results[baseline_name])
             baseline_blos = self.results[baseline_name]['test_metrics']['blos_rrmse_tau_avg']
             baseline_vlos = self.results[baseline_name]['test_metrics']['vlos_rrmse_tau_avg']
             baseline_temp = self.results[baseline_name]['test_metrics']['temp_rrmse_tau_avg']
@@ -1064,7 +1079,7 @@ class ExperimentTracker:
                 if exp == baseline_name:
                     improvements.append([0, 0, 0, 0])
                 else:
-                    val_imp = (baseline_val - self.results[exp]['final_val_loss']) / baseline_val * 100
+                    val_imp = (baseline_val - self.final_loss(self.results[exp])) / baseline_val * 100
                     blos_imp = (baseline_blos - self.results[exp]['test_metrics']['blos_rrmse_tau_avg']) / baseline_blos * 100
                     vlos_imp = (baseline_vlos - self.results[exp]['test_metrics']['vlos_rrmse_tau_avg']) / baseline_vlos * 100
                     temp_imp = (baseline_temp - self.results[exp]['test_metrics']['temp_rrmse_tau_avg']) / baseline_temp * 100
@@ -1533,15 +1548,15 @@ def run_single_experiment(
     1, 2, 3; 2 input channels; 16 filters; kernel 5; pool 2; 4 dense layers), splits the
     steps (see the module docstring), optionally prepares global Bz balancing, the balanced
     cache and the training-data histograms, then trains for ``n_epochs`` with the physics
-    gate. After every epoch it computes the validation loss (on at most 5 validation
-    steps), the MURaM and MODEST per-epoch metrics, and the diagnostic plots.
+    gate. After every epoch it computes the MURaM and MODEST per-epoch metrics and the
+    diagnostic plots.
 
     Args:
         experiment_name: Flavor name (also the MLflow run name).
         config: The flavor's training configuration.
         mhd_normalizer: Fitted MHD normalizer.
         stokes_normalizer: Fitted Stokes normalizer.
-        test_steps: MURaM test steps, excluded from training and validation.
+        test_steps: MURaM test steps, excluded from training.
         n_steps_per_epoch: Steps used per epoch (-1 for all).
         min_step: First step.
         max_step: Last step (inclusive).
@@ -1552,7 +1567,7 @@ def run_single_experiment(
         training_hist_max_samples: Largest histogram sample per quantity.
 
     Returns:
-        Dict with the loss histories, final validation loss, timing, gate state, final and
+        Dict with the loss histories, final training loss, timing, gate state, final and
         per-epoch test metrics (MURaM and MODEST) and the configuration.
 
     Examples:
@@ -1693,12 +1708,7 @@ def run_single_experiment(
     step_size = getattr(config, "step_size", 1)
     all_steps = list(range(min_step, max_step + 1, step_size))
     train_steps = [s for s in all_steps if s not in test_steps]
-
-    import random
-    random.seed(config.seed)  # was hardcoded to 42; follow the configured seed
-    n_val = max(1, len(train_steps) // 10)
-    val_steps = random.sample(train_steps, n_val)
-    train_steps = [s for s in train_steps if s not in val_steps]
+    print(f"Train steps: {train_steps} | test steps: {list(test_steps)}")
     check_normalization_matches_run(mhd_normalizer, stokes_normalizer, config)
 
     global_bz_selection_indices = None
@@ -1777,7 +1787,7 @@ def run_single_experiment(
     # Initialize logger
     logger = MetricsLogger(config.log_dir)
     monitor_step_for_epoch_plots = (
-        config.epoch_plot_step if config.epoch_plot_step is not None else val_steps[0]
+        config.epoch_plot_step if config.epoch_plot_step is not None else list(test_steps)[0]
     )
 
     modest_snapshot = None
@@ -1794,7 +1804,6 @@ def run_single_experiment(
 
     # Training loop
     start_time = time.time()
-    val_loss_history = []
     train_loss_history = []
     mse_loss_history = []
     physics_loss_history = []
@@ -1885,15 +1894,6 @@ def run_single_experiment(
                 wfa_gate_trigger_reason = wfa_gate_reason
                 print(f"  Physics gate triggered at epoch {wfa_gate_trigger_epoch}: {wfa_gate_reason}")
             
-            # Validation
-            avg_val_loss = validate(
-                model=model,
-                val_steps=val_steps[:5],
-                config=config,
-                mhd_normalizer=mhd_normalizer,
-                stokes_normalizer=stokes_normalizer,
-                cache=cache,
-            )
 
             if config.enable_epoch_plots:
                 generate_epoch_diagnostic_plots(
@@ -1915,7 +1915,6 @@ def run_single_experiment(
                     modest_snapshot=modest_snapshot,
                 )
 
-            val_loss_history.append(avg_val_loss)
             current_lr = optimizer.param_groups[0]['lr']
 
             epoch_test_metrics = compute_tau_averaged_metrics(
@@ -1983,7 +1982,6 @@ def run_single_experiment(
                 "train_doppler_loss": avg_doppler_loss,
                 "train_mdi_loss": avg_mdi_loss,
                 "train_temperature_loss": avg_temperature_loss,
-                "val_loss": avg_val_loss,
                 "learning_rate": current_lr,
                 "test_blos_corr": epoch_test_metrics['blos_correlation'],
                 "test_vlos_corr": epoch_test_metrics['vlos_correlation'],
@@ -2001,7 +1999,6 @@ def run_single_experiment(
             print(f"    ├─ Doppler Loss:     {avg_doppler_loss:.6f}")
             print(f"    ├─ MDI Loss:         {avg_mdi_loss:.6f}")
             print(f"    └─ Temperature Loss: {avg_temperature_loss:.6f}")
-            print(f"  Validation Loss: {avg_val_loss:.6f}")
             print(f"  Learning Rate:   {current_lr:.2e}")
             print(
                 "  Test Corr (B,V,T): "
@@ -2109,7 +2106,7 @@ def run_single_experiment(
     # inference but needs set_physics_context() again before it can compute physics losses.
     mlflow.log_artifact(str(config_path))            # re-log with the runtime block
     mlflow.log_metrics(finite_metrics({
-        "final_val_loss": val_loss_history[-1],
+        "final_train_loss": train_loss_history[-1],
         "training_time_minutes": training_time,
         "total_training_pixels_used": int(total_training_pixels),
         "wfa_gate_trigger_epoch": wfa_gate_trigger_epoch if wfa_gate_trigger_epoch else -1,
@@ -2147,8 +2144,7 @@ def run_single_experiment(
     return {
         'experiment_dir': str(config.checkpoint_dir.parent),
         'log_dir': str(config.log_dir),
-        'final_val_loss': val_loss_history[-1],
-        'val_loss_history': val_loss_history,
+        'final_train_loss': train_loss_history[-1],
         'train_loss_history': train_loss_history,
         'mse_loss_history': mse_loss_history,
         'physics_loss_history': physics_loss_history,

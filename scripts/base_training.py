@@ -11,8 +11,7 @@ entry point used for the paper and calls it.
   the final normalized tensors.
 * Training: :func:`train_epoch` visits the training steps in a random order and makes one
   full pass over each step's pixels before the next (batches of different steps are not
-  mixed); :func:`train_one_step` does that pass; :func:`validate` computes the loss
-  (MSE plus physics terms, always on) on the validation steps.
+  mixed); :func:`train_one_step` does that pass.
 * The physics gate (:func:`initialize_wfa_gate_state`, :func:`update_wfa_gate_state`)
   switches all physics terms on once the training MSE reaches a threshold or plateaus.
 * Per-epoch diagnostics: maps, scatter plots, trends and videos on one MURaM step and on
@@ -249,7 +248,7 @@ class TrainingConfig:
 
     # Epoch diagnostics (image + scatter evolution)
     enable_epoch_plots: bool = True
-    epoch_plot_step: int | None = None  # If None, use first validation step
+    epoch_plot_step: int | None = None  # If None, use the first test step (ablation) or training step
     epoch_plot_ods: list[float] | None = None
     epoch_plot_params: list[str] | None = None
     epoch_plot_scatter_samples: int = 5000
@@ -515,7 +514,7 @@ class MetricsLogger:
         self.batch_log = open(log_dir / "batch_log.csv", 'w')
         
         # Write headers
-        self.epoch_log.write("epoch,train_loss,val_loss,lr\n")
+        self.epoch_log.write("epoch,train_loss,lr\n")
         self.batch_log.write("epoch,step,batch,loss,mse_loss,physics_loss,wfa_loss,doppler_loss,mdi_loss,temperature_loss\n")
     
     def log_batch(self, epoch: int, step: int, batch: int, loss_dict: dict[str, float]):
@@ -548,26 +547,25 @@ class MetricsLogger:
         )
         self.batch_log.flush()
     
-    def log_epoch(self, epoch: int, train_loss: float, val_loss: float, lr: float):
+    def log_epoch(self, epoch: int, train_loss: float, lr: float):
         """Append one row of epoch losses and keep them in memory.
 
         Args:
             epoch: Epoch number (1-based in the training loops).
             train_loss: Mean training loss.
-            val_loss: Validation loss.
             lr: Learning rate.
 
         Examples:
             >>> import tempfile, pathlib
             >>> log = MetricsLogger(pathlib.Path(tempfile.mkdtemp()))
-            >>> log.log_epoch(1, 0.5, 0.6, 1e-3); log.close()
+            >>> log.log_epoch(1, 0.5, 1e-3); log.close()
             >>> log.epoch_losses
-            [{'epoch': 1, 'train': 0.5, 'val': 0.6}]
+            [{'epoch': 1, 'train': 0.5}]
         """
-        self.epoch_log.write(f"{epoch},{train_loss},{val_loss},{lr}\n")
+        self.epoch_log.write(f"{epoch},{train_loss},{lr}\n")
         self.epoch_log.flush()
         
-        self.epoch_losses.append({'epoch': epoch, 'train': train_loss, 'val': val_loss})
+        self.epoch_losses.append({'epoch': epoch, 'train': train_loss})
         self.lr_history.append(lr)
     
     def close(self):
@@ -2196,135 +2194,34 @@ def train_one_step(
     
     return step_metrics
 
-def validate(
-    model: PhysicsInformedMSCNN,
-    val_steps: list[int],
-    config: TrainingConfig,
-    mhd_normalizer: MhdNormalizer,
-    stokes_normalizer: StokesNormalizer,
-    cache: MuramDataCache | None = None,
-) -> float:
-    """Mean loss per pixel over the validation steps, with the physics terms always on.
-
-    All pixels of each step are used (no balancing). Because the physics terms are included
-    from epoch 1, a physics flavor's validation loss is not comparable with the baseline's,
-    which is MSE only. Steps that fail are skipped with a warning.
-
-    Args:
-        model: The model.
-        val_steps: Validation steps.
-        config: The training configuration.
-        mhd_normalizer: Fitted MHD normalizer.
-        stokes_normalizer: Fitted Stokes normalizer.
-        cache: Per-step cache, or ``None``.
-
-    Returns:
-        The pixel-weighted mean loss, or NaN if no step could be used.
-
-    Examples:
-        >>> val_loss = validate(model, [150], cfg, mn, sn, cache)  # doctest: +SKIP
-    """
-    model.eval()
-    n_val_samples = 0
-    total_val_loss = 0.0
-
-    with torch.no_grad():
-        for step in val_steps:
-            try:
-                result = load_and_prepare_step(
-                    step=step,
-                    config=config,
-                    mhd_normalizer=mhd_normalizer,
-                    stokes_normalizer=stokes_normalizer,
-                    cache=cache,
-                    ignore_missing_files=True,
-                )
-
-                if result is None:
-                    continue
-
-                dataset, approx_data = result
-                
-                dataloader = DataLoader(
-                    dataset,
-                    batch_size=config.batch_size,
-                    shuffle=False,
-                    num_workers=0,
-                    pin_memory=False,
-                )
-                
-                # Set physics context for validation (including temperature)
-                model.set_physics_context(
-                    mhd_normalizer=mhd_normalizer,
-                    logtau_values=config.get_logtau_values(),
-                    blos_approx=approx_data.get('blos'),
-                    vlos_approx=approx_data.get('vlos'),
-                    temp_approx=approx_data.get('temp'),
-                    mdi_approx=approx_data.get('vlos_mdi'),
-                )
-                
-                for stokes_batch, mhd_batch, spatial_idx_batch in dataloader:
-                    stokes_batch = stokes_batch.to(config.device)
-                    mhd_batch = mhd_batch.to(config.device)
-                    spatial_idx_batch = spatial_idx_batch.to(config.device)
-                    
-                    predictions = model(stokes_batch)
-                    
-                    loss_dict = model.compute_loss(
-                        predictions=predictions,
-                        targets=mhd_batch,
-                        spatial_indices=spatial_idx_batch,
-                        enable_physics=True,
-                    )
-                    
-                    total_loss = loss_dict['loss']
-                    total_val_loss += total_loss.item() * stokes_batch.size(0)
-                    n_val_samples += stokes_batch.size(0)
-            
-            except Exception as e:
-                print(f"  Warning: Failed to validate on step {step}: {e}")
-                continue
-    
-    if n_val_samples == 0:
-        print("  Warning: validation found no usable steps; returning NaN.")
-        return float("nan")
-
-    return total_val_loss / n_val_samples
-
 def save_checkpoint(
     model: PhysicsInformedMSCNN,
     optimizer: torch.optim.Optimizer,
     epoch: int,
     train_loss: float,
-    val_loss: float,
     config: TrainingConfig,
     wfa_gate_state: dict[str, Any] | None = None,
-    is_best: bool = False,
 ):
-    """Save model, optimizer, losses, configuration and gate state for ``epoch``.
+    """Save model, optimizer, training loss, configuration and gate state for ``epoch``.
 
-    Writes ``checkpoint_epoch_<epoch>.pth`` in ``config.checkpoint_dir`` and also
-    ``best_model.pth`` when ``is_best``.
+    Writes ``checkpoint_epoch_<epoch>.pth`` in ``config.checkpoint_dir``.
 
     Args:
         model: The model.
         optimizer: Optimizer.
         epoch: Epoch number used in the file name.
         train_loss: Training loss.
-        val_loss: Validation loss.
         config: The training configuration (stored as a dict).
         wfa_gate_state: Gate state, to resume with the same gate.
-        is_best: Also write ``best_model.pth``.
 
     Examples:
-        >>> save_checkpoint(model, opt, 10, 0.1, 0.2, cfg)  # doctest: +SKIP
+        >>> save_checkpoint(model, opt, 10, 0.1, cfg)  # doctest: +SKIP
     """
     checkpoint = {
         'epoch': epoch,
         'model_state_dict': model.state_dict(),
         'optimizer_state_dict': optimizer.state_dict(),
         'train_loss': train_loss,
-        'val_loss': val_loss,
         'config': asdict(config),
         'wfa_gate_state': wfa_gate_state,
     }
@@ -2333,18 +2230,12 @@ def save_checkpoint(
     checkpoint_path = config.checkpoint_dir / f"checkpoint_epoch_{epoch:03d}.pth"
     torch.save(checkpoint, checkpoint_path)
     print(f"  Saved checkpoint: {checkpoint_path}")
-    
-    # Save best model
-    if is_best:
-        best_path = config.checkpoint_dir / "best_model.pth"
-        torch.save(checkpoint, best_path)
-        print(f"  Saved best model: {best_path}")
 
 def load_checkpoint(
     checkpoint_path: Path,
     model: PhysicsInformedMSCNN,
     optimizer: torch.optim.Optimizer | None = None,
-) -> tuple[int, float, float, dict[str, Any] | None]:
+) -> tuple[int, float, dict[str, Any] | None]:
     """Restore model (and optimizer) weights from a checkpoint.
 
     Args:
@@ -2353,11 +2244,10 @@ def load_checkpoint(
         optimizer: Optimizer to load into, or ``None``.
 
     Returns:
-        ``(start_epoch, train_loss, val_loss, gate_state)``; ``start_epoch`` is the saved
-        epoch plus one.
+        ``(start_epoch, train_loss, gate_state)``; ``start_epoch`` is the saved epoch plus one.
 
     Examples:
-        >>> start, tl, vl, gate = load_checkpoint(Path("checkpoint_epoch_010.pth"), model, opt)  # doctest: +SKIP
+        >>> start, tl, gate = load_checkpoint(Path("checkpoint_epoch_010.pth"), model, opt)  # doctest: +SKIP
     """
     print(f"Loading checkpoint: {checkpoint_path}")
     checkpoint = torch.load(checkpoint_path, map_location='cpu')
@@ -2369,11 +2259,10 @@ def load_checkpoint(
     
     start_epoch = checkpoint['epoch'] + 1
     train_loss = checkpoint.get('train_loss', 0.0)
-    val_loss = checkpoint.get('val_loss', float('inf'))
     wfa_gate_state = checkpoint.get('wfa_gate_state')
     
     print(f"  Resumed from epoch {checkpoint['epoch']}")
-    print(f"  Train loss: {train_loss:.6f}, Val loss: {val_loss:.6f}")
+    print(f"  Train loss: {train_loss:.6f}")
     if isinstance(wfa_gate_state, dict):
         print(
             "  Physics gate state: "
@@ -2382,7 +2271,7 @@ def load_checkpoint(
             f"trigger_epoch={wfa_gate_state.get('trigger_epoch')}"
         )
     
-    return start_epoch, train_loss, val_loss, wfa_gate_state
+    return start_epoch, train_loss, wfa_gate_state
 
 def train_epoch(
     model: PhysicsInformedMSCNN,
@@ -3498,10 +3387,10 @@ def generate_epoch_modest_diagnostic_videos(config: TrainingConfig) -> None:
 def train_pinn_model(config: TrainingConfig):
     """Stand-alone training loop (the paper uses ``ablation_study.py`` instead).
 
-    Loads the normalizers, builds the model and Adam optimizer, optionally resumes, picks
-    10 % of the steps ``min_step..max_step`` at random as validation steps, optionally runs
-    global Bz balancing and the balanced cache, then trains for ``n_epochs`` with the
-    physics gate, validation, diagnostics and checkpoints.
+    Loads the normalizers, builds the model and Adam optimizer, optionally resumes, trains
+    on the steps ``min_step..max_step``, optionally runs global Bz balancing and the
+    balanced cache, then trains for ``n_epochs`` with the physics gate, diagnostics and
+    checkpoints.
 
     Args:
         config: The training configuration.
@@ -3607,11 +3496,10 @@ def train_pinn_model(config: TrainingConfig):
     
     # Resume from checkpoint if specified
     start_epoch = 0
-    best_val_loss = float('inf')
     wfa_gate_state = initialize_wfa_gate_state(config)
     
     if config.resume_from is not None:
-        start_epoch, _, best_val_loss, loaded_wfa_gate_state = load_checkpoint(
+        start_epoch, _, loaded_wfa_gate_state = load_checkpoint(
             Path(config.resume_from),
             model=model,
             optimizer=optimizer,
@@ -3619,18 +3507,10 @@ def train_pinn_model(config: TrainingConfig):
         if isinstance(loaded_wfa_gate_state, dict):
             wfa_gate_state.update(loaded_wfa_gate_state)
     
-    # Prepare step list
-    all_steps = list(range(config.min_step, config.max_step + 1))
-    
-    # Split into train and validation (e.g., 90-10 split)
-    n_val = max(1, len(all_steps) // 10)
-    val_steps = random.sample(all_steps, n_val)
-    train_steps = [s for s in all_steps if s not in val_steps]
-    
-    print(f"\nTrain steps: {len(train_steps)}")
-    print(f"Validation steps: {len(val_steps)}")
+    train_steps = list(range(config.min_step, config.max_step + 1, config.step_size))
+    print(f"\nTrain steps: {train_steps}")
     monitor_step_for_epoch_plots = (
-        config.epoch_plot_step if config.epoch_plot_step is not None else val_steps[0]
+        config.epoch_plot_step if config.epoch_plot_step is not None else train_steps[0]
     )
     
     # Save configuration
@@ -3758,17 +3638,6 @@ def train_pinn_model(config: TrainingConfig):
             epoch_mse_loss=float(epoch_metrics['mse_loss']),
         )
         
-        # Validation
-        print("\nValidating...")
-        avg_val_loss = validate(
-            model=model,
-            val_steps=val_steps,
-            config=config,
-            mhd_normalizer=mhd_normalizer,
-            stokes_normalizer=stokes_normalizer,
-            cache=cache,
-        )
-
         if config.enable_epoch_plots:
             generate_epoch_diagnostic_plots(
                 model=model,
@@ -3793,11 +3662,10 @@ def train_pinn_model(config: TrainingConfig):
         current_lr = optimizer.param_groups[0]['lr']
         
         # Log epoch metrics
-        logger.log_epoch(epoch + 1, avg_train_loss, avg_val_loss, current_lr)
+        logger.log_epoch(epoch + 1, avg_train_loss, current_lr)
         
         print(f"\nEpoch {epoch + 1} Summary:")
         print(f"  Train Loss: {avg_train_loss:.6f}")
-        print(f"  Val Loss:   {avg_val_loss:.6f}")
         print(f"  LR:         {current_lr:.2e}")
         
         # Print detailed loss breakdown
@@ -3822,27 +3690,19 @@ def train_pinn_model(config: TrainingConfig):
         print(f"  Pixels used this epoch (balanced): {epoch_metrics.get('n_pixels_used', 0)}")
         
         # Save checkpoint
-        is_best = avg_val_loss < best_val_loss
-        if is_best:
-            best_val_loss = avg_val_loss
-            print(f"  ★ New best validation loss: {best_val_loss:.6f}")
-        
-        if (epoch + 1) % config.save_every == 0 or is_best:
+        if (epoch + 1) % config.save_every == 0 or epoch + 1 == config.n_epochs:
             save_checkpoint(
                 model=model,
                 optimizer=optimizer,
                 epoch=epoch + 1,
                 train_loss=avg_train_loss,
-                val_loss=avg_val_loss,
                 config=config,
                 wfa_gate_state=wfa_gate_state,
-                is_best=is_best,
             )
     
     print("\n" + "=" * 70)
     print("Training Complete!".center(70))
     print("=" * 70)
-    print(f"Best validation loss: {best_val_loss:.6f}")
     print(f"Total training pixels used (all epochs): {total_training_pixels}")
 
     training_metadata = {
