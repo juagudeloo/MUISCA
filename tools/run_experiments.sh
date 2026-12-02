@@ -55,7 +55,7 @@ LOGTAU_VALUES=()
 
 # Physics modes
 BLOS_MODE='single_height'        # 'tau_averaged' or 'single_height'
-BLOS_TARGET_LOGTAU=-0.8          # Must match one of LOGTAU_VALUES for exact single-height supervision
+BLOS_TARGET_LOGTAU=-1.0          # Formation height of the WFA (scripts/analysis/approx_height_sweep.py)
 
 VLOS_MODE='single_height'       # 'tau_averaged' or 'single_height'
 VLOS_TARGET_LOGTAU=-1.0         # Only used if VLOS_MODE='single_height'
